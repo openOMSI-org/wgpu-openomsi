@@ -417,7 +417,6 @@ static CLEAR_OFFSET_PLUS_SIZE_OUTSIDE_U64_BOUNDS: GpuTestConfiguration =
             );
         });
 
-
 #[gpu_test]
 static DEVICE_DESTROY_WHILE_WRITING_MAPPED_BUFFER: GpuTestConfiguration =
     GpuTestConfiguration::new()
