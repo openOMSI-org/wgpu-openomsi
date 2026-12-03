@@ -455,6 +455,8 @@ pub struct Buffer {
     pub(crate) label: String,
     pub(crate) tracking_data: TrackingData,
     pub(crate) map_state: Mutex<BufferMapState>,
+    /// Retain mapped storage until the buffer and its mapped views are dropped.
+    pub(crate) destroyed_while_mapped: crate::OnceCellOrLock<DestroyedBuffer>,
     pub(crate) bind_groups: Mutex<WeakVec<BindGroup>>,
     pub(crate) timestamp_normalization_bind_group: Snatchable<TimestampNormalizationBindGroup>,
     pub(crate) indirect_validation_bind_groups: Snatchable<crate::indirect_validation::BindGroups>,
@@ -944,7 +946,7 @@ impl Buffer {
     pub fn destroy(self: &Arc<Self>) {
         let device = &self.device;
 
-        let temp = {
+        let destroyed = {
             let mut snatch_guard = device.snatchable_lock.write();
 
             let raw = match self.raw.snatch(&mut snatch_guard) {
@@ -970,15 +972,21 @@ impl Buffer {
                 mem::take(&mut *guard)
             };
 
-            queue::TempResource::DestroyedBuffer(DestroyedBuffer {
+            DestroyedBuffer {
                 raw: ManuallyDrop::new(raw),
                 device: Arc::clone(&self.device),
                 label: self.label().to_owned(),
                 bind_groups,
                 timestamp_normalization_bind_group,
                 indirect_validation_bind_groups,
-            })
+            }
         };
+
+        if matches!(*self.map_state.lock(), BufferMapState::Active { .. }) {
+            let _ = self.destroyed_while_mapped.set(destroyed);
+            return;
+        }
+        let temp = queue::TempResource::DestroyedBuffer(destroyed);
 
         if let Some(queue) = device.get_queue() {
             let mut pending_writes = queue.pending_writes.lock();
