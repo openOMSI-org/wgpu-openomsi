@@ -2,14 +2,7 @@ name: cargo-generate
 
 on:
   push:
-    branches-ignore: [
-        # Renovate branches are always PRs, so they will be covered
-        # by the pull_request event.
-        "renovate/**",
-        # Branches with the `gh-readonly-queue` prefix are used by the
-        # merge queue, so they are already covered by the `merge_group` event.
-        "gh-readonly-queue/**",
-      ]
+    branches: [trunk, "openomsi/v29"]
   pull_request:
   merge_group:
 
@@ -81,13 +74,13 @@ jobs:
       - name: Run `cargo-generate`
         run: |
           cd ..
-          cargo generate --path wgpu --name ${{ matrix.name }} ${{ matrix.path }}
+          cargo generate --path "$GITHUB_WORKSPACE" --name ${{ matrix.name }} ${{ matrix.path }}
 
       - name: Check generated files
         run: |
           cd ../${{ matrix.name }}/
           cat <<EOF >> Cargo.toml
             [patch.crates-io]
-            wgpu = { path = "../wgpu/wgpu" }
+            wgpu = { path = "$GITHUB_WORKSPACE/wgpu" }
           EOF
           cargo +${{ env.WGPU_MSRV }} check
