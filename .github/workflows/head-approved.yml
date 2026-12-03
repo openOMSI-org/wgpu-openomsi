@@ -47,6 +47,8 @@ permissions: {}
 
 jobs:
   head-approved:
+    # The approval app and its environment are configured only in the upstream repository.
+    if: github.repository == 'gfx-rs/wgpu'
     name: Post head-approved check
     runs-on: ubuntu-latest
     timeout-minutes: 10
