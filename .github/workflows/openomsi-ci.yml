@@ -5,6 +5,11 @@ on:
   push:
     branches: [trunk, "openomsi/v29"]
   workflow_dispatch:
+    inputs:
+      full_gpu_suite:
+        description: Run the extended upstream GPU regression suite
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,12 +35,15 @@ jobs:
           - name: Windows x64 (DX12 FXC/DXC, Vulkan, GLES/ANGLE compile)
             os: windows-2022
             features: std,parking_lot,wgsl,dx12,vulkan,gles,angle,noop
+            hal_features: dx12,vulkan,gles,angle
           - name: Linux x64 (Vulkan and GLES)
             os: ubuntu-24.04
             features: std,parking_lot,wgsl,vulkan,gles,noop
+            hal_features: vulkan,gles
           - name: macOS ARM64 (Metal compile)
             os: macos-14
             features: std,parking_lot,wgsl,metal,noop
+            hal_features: metal
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -55,6 +63,8 @@ jobs:
           sudo apt-get install -y mesa-vulkan-drivers libgl1-mesa-dri libegl1 libgl1 xvfb xauth
       - name: Check game-facing features
         run: cargo clippy --locked -p wgpu --no-default-features --features "${{ matrix.features }}" -- -D warnings
+      - name: Lint native HAL backend code
+        run: cargo clippy --locked -p wgpu-hal --no-default-features --features "${{ matrix.hal_features }}" -- -D warnings
       - name: Windows DX12 FXC / WARP render and readback
         if: runner.os == 'Windows'
         env:
@@ -81,6 +91,17 @@ jobs:
           OPENOMSI_TEST_BACKEND: gl
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: xvfb-run -a cargo test --locked -p wgpu-test --test openomsi_smoke -- --ignored --nocapture
+
+      - name: Install nextest for extended GPU tests
+        if: github.event_name == 'workflow_dispatch' && inputs.full_gpu_suite && runner.os != 'macOS'
+        uses: taiki-e/install-action@e407f7bafb71fd004bc5c2da3032e5470cbb6ef0
+        with:
+          tool: cargo-nextest
+      - name: Extended GPU regression suite (manual)
+        if: github.event_name == 'workflow_dispatch' && inputs.full_gpu_suite && runner.os != 'macOS'
+        env:
+          WGPU_DX12_COMPILER: staticdxc
+        run: cargo --locked xtask test --test wgpu-gpu
 
   android:
     name: Android ARM64 (Vulkan/GLES compile)
