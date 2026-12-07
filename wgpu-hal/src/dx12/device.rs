@@ -807,6 +807,7 @@ impl crate::Device for super::Device {
             intermediate_copy_bufs: Vec::new(),
             null_rtv_handle: self.null_rtv_handle,
             list: None,
+            descriptor_heaps_bound: false,
             free_lists: Vec::new(),
             pass: super::PassState::new(),
             temp: super::Temp::default(),

@@ -98,17 +98,19 @@ impl super::CommandEncoder {
         }
         self.pass.dirty_root_elements = 0;
         self.pass.dirty_vertex_buffers = 0;
-        unsafe {
-            list.SetDescriptorHeaps(&[
-                Some(self.shared.heap_views.raw.clone()),
-                Some(self.shared.sampler_heap.heap().clone()),
-            ])
-        };
+        if !self.descriptor_heaps_bound {
+            unsafe {
+                list.SetDescriptorHeaps(&[
+                    Some(self.shared.heap_views.raw.clone()),
+                    Some(self.shared.sampler_heap.heap().clone()),
+                ])
+            };
+            self.descriptor_heaps_bound = true;
+        }
     }
 
     unsafe fn end_pass(&mut self) {
         let list = self.list.as_ref().unwrap();
-        unsafe { list.SetDescriptorHeaps(&[]) };
         if self.pass.has_label {
             unsafe { list.EndEvent() };
         }
@@ -424,6 +426,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         }
 
         self.list = Some(list);
+        self.descriptor_heaps_bound = false;
         self.temp.clear();
         self.pass.clear();
         Ok(())
