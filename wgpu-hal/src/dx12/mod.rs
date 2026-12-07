@@ -864,6 +864,7 @@ struct PassState {
     dirty_root_elements: u64,
     vertex_buffers: [Direct3D12::D3D12_VERTEX_BUFFER_VIEW; crate::MAX_VERTEX_BUFFERS],
     dirty_vertex_buffers: usize,
+    topology: Option<Direct3D::D3D_PRIMITIVE_TOPOLOGY>,
     kind: PassKind,
 }
 
@@ -890,6 +891,7 @@ impl PassState {
             dirty_root_elements: 0,
             vertex_buffers: [Default::default(); crate::MAX_VERTEX_BUFFERS],
             dirty_vertex_buffers: 0,
+            topology: None,
             kind: PassKind::Transfer,
         }
     }
