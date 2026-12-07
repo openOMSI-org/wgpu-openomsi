@@ -313,11 +313,22 @@ impl LifetimeTracker {
         for a in self.active.drain(..done_count) {
             self.ready_to_map.extend(a.mapped);
             self.ready_to_compact.extend(a.compact_read_back);
-            for encoder in a.encoders {
+            for mut encoder in a.encoders {
+                let staging_buffers: Vec<_> = encoder
+                    .temp_resources
+                    .extract_if(.., |resource| {
+                        matches!(resource, TempResource::StagingBuffer(_))
+                    })
+                    .collect();
                 // This involves actually decrementing the ref count of all command buffer
                 // resources, so can be _very_ expensive.
                 profiling::scope!("drop command buffer trackers");
                 drop(encoder);
+                for resource in staging_buffers {
+                    if let TempResource::StagingBuffer(buffer) = resource {
+                        buffer.recycle_after_completion();
+                    }
+                }
             }
             work_done_closures.extend(a.work_done_closures);
         }

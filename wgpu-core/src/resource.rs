@@ -1117,7 +1117,7 @@ unsafe impl Sync for StagingBuffer {}
 /// [`Device::pending_writes`]: crate::device::Device
 #[derive(Debug)]
 pub struct StagingBuffer {
-    raw: Box<dyn hal::DynBuffer>,
+    raw: Option<Box<dyn hal::DynBuffer>>,
     device: Arc<Device>,
     pub(crate) size: wgt::BufferSize,
     is_coherent: bool,
@@ -1134,8 +1134,17 @@ impl StagingBuffer {
             memory_flags: hal::MemoryFlags::TRANSIENT,
         };
 
-        let raw = unsafe { device.raw().create_buffer(&stage_desc) }
-            .map_err(|e| device.handle_hal_error(e))?;
+        let cached = device.take_staging_buffer(size);
+        let reused = cached.is_some();
+        let raw = if let Some(raw) = cached {
+            raw
+        } else {
+            let mut result = unsafe { device.raw().create_buffer(&stage_desc) };
+            if matches!(result, Err(hal::DeviceError::OutOfMemory)) && device.trim_staging_pool() {
+                result = unsafe { device.raw().create_buffer(&stage_desc) };
+            }
+            result.map_err(|e| device.handle_hal_error(e))?
+        };
         let mapping = match unsafe { device.raw().map_buffer(raw.as_ref(), 0..size.get()) } {
             Ok(mapping) => mapping,
             Err(error) => {
@@ -1144,14 +1153,18 @@ impl StagingBuffer {
             }
         };
 
-        let staging_buffer = StagingBuffer {
-            raw,
+        let mut staging_buffer = StagingBuffer {
+            raw: Some(raw),
             device: device.clone(),
             size,
             is_coherent: mapping.is_coherent,
             ptr: mapping.ptr,
         };
 
+        // A reused allocation must not expose bytes from an earlier upload.
+        if reused {
+            staging_buffer.write_zeros();
+        }
         Ok(staging_buffer)
     }
 
@@ -1207,24 +1220,32 @@ impl StagingBuffer {
         }
     }
 
-    pub(crate) fn flush(self) -> FlushedStagingBuffer {
+    pub(crate) fn flush(mut self) -> FlushedStagingBuffer {
         let device = self.device.raw();
+        let raw = self.raw.take().unwrap();
         if !self.is_coherent {
             #[allow(clippy::single_range_in_vec_init)]
             unsafe {
-                device.flush_mapped_ranges(self.raw.as_ref(), &[0..self.size.get()])
+                device.flush_mapped_ranges(raw.as_ref(), &[0..self.size.get()])
             };
         }
-        unsafe { device.unmap_buffer(self.raw.as_ref()) };
-
-        let StagingBuffer {
-            raw, device, size, ..
-        } = self;
+        unsafe { device.unmap_buffer(raw.as_ref()) };
 
         FlushedStagingBuffer {
-            raw: ManuallyDrop::new(raw),
-            device,
-            size,
+            raw: Some(raw),
+            device: self.device.clone(),
+            size: self.size,
+        }
+    }
+}
+
+impl Drop for StagingBuffer {
+    fn drop(&mut self) {
+        if let Some(raw) = self.raw.take() {
+            unsafe {
+                self.device.raw().unmap_buffer(raw.as_ref());
+                self.device.raw().destroy_buffer(raw);
+            }
         }
     }
 }
@@ -1234,23 +1255,29 @@ crate::impl_storage_item!(StagingBuffer);
 
 #[derive(Debug)]
 pub struct FlushedStagingBuffer {
-    raw: ManuallyDrop<Box<dyn hal::DynBuffer>>,
+    raw: Option<Box<dyn hal::DynBuffer>>,
     device: Arc<Device>,
     pub(crate) size: wgt::BufferSize,
 }
 
 impl FlushedStagingBuffer {
     pub(crate) fn raw(&self) -> &dyn hal::DynBuffer {
-        self.raw.as_ref()
+        self.raw.as_deref().unwrap()
+    }
+
+    /// Recycle only from the completed-submission path, never on failed submits.
+    pub(crate) fn recycle_after_completion(mut self) {
+        let raw = self.raw.take().unwrap();
+        self.device.recycle_staging_buffer(self.size, raw);
     }
 }
 
 impl Drop for FlushedStagingBuffer {
     fn drop(&mut self) {
-        resource_log!("Destroy raw StagingBuffer");
-        // SAFETY: We are in the Drop impl and we don't use self.raw anymore after this point.
-        let raw = unsafe { ManuallyDrop::take(&mut self.raw) };
-        unsafe { self.device.raw().destroy_buffer(raw) };
+        if let Some(raw) = self.raw.take() {
+            resource_log!("Destroy raw StagingBuffer");
+            unsafe { self.device.raw().destroy_buffer(raw) };
+        }
     }
 }
 
