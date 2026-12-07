@@ -1128,8 +1128,13 @@ impl StagingBuffer {
 
         let raw = unsafe { device.raw().create_buffer(&stage_desc) }
             .map_err(|e| device.handle_hal_error(e))?;
-        let mapping = unsafe { device.raw().map_buffer(raw.as_ref(), 0..size.get()) }
-            .map_err(|e| device.handle_hal_error(e))?;
+        let mapping = match unsafe { device.raw().map_buffer(raw.as_ref(), 0..size.get()) } {
+            Ok(mapping) => mapping,
+            Err(error) => {
+                unsafe { device.raw().destroy_buffer(raw) };
+                return Err(device.handle_hal_error(error));
+            }
+        };
 
         let staging_buffer = StagingBuffer {
             raw,
