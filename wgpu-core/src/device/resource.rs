@@ -215,6 +215,7 @@ pub struct Device {
     label: String,
 
     pub(crate) command_allocator: command::CommandAllocator,
+    staging_pool: Mutex<Vec<(wgt::BufferSize, Box<dyn hal::DynBuffer>)>>,
 
     pub(crate) command_indices: RwLock<CommandIndices>,
 
@@ -307,6 +308,7 @@ impl fmt::Debug for Device {
 impl Drop for Device {
     fn drop(&mut self) {
         resource_log!("Drop {}", self.error_ident());
+        self.trim_staging_pool();
 
         // SAFETY: We are in the Drop impl and we don't use self.zero_buffer anymore after this
         // point.
@@ -336,6 +338,62 @@ impl Drop for Device {
 }
 
 impl Device {
+    const STAGING_POOL_MAX_BYTES: u64 = 4 * 1024 * 1024;
+    const STAGING_POOL_MAX_BUFFER: u64 = 256 * 1024;
+    const STAGING_POOL_MAX_ENTRIES: usize = 32;
+
+    fn staging_pool_supported(&self) -> bool {
+        matches!(
+            self.adapter.backend(),
+            wgt::Backend::Vulkan | wgt::Backend::Dx12
+        )
+    }
+
+    pub(crate) fn take_staging_buffer(
+        &self,
+        size: wgt::BufferSize,
+    ) -> Option<Box<dyn hal::DynBuffer>> {
+        if !self.staging_pool_supported() || size.get() > Self::STAGING_POOL_MAX_BUFFER {
+            return None;
+        }
+        let mut pool = self.staging_pool.lock();
+        if !self.is_valid() {
+            return None;
+        }
+        let index = pool.iter().position(|(capacity, _)| *capacity == size)?;
+        Some(pool.swap_remove(index).1)
+    }
+
+    /// Only called for a staging buffer whose submission has completed.
+    pub(crate) fn recycle_staging_buffer(
+        &self,
+        size: wgt::BufferSize,
+        raw: Box<dyn hal::DynBuffer>,
+    ) {
+        if self.staging_pool_supported() && size.get() <= Self::STAGING_POOL_MAX_BUFFER {
+            let mut pool = self.staging_pool.lock();
+            let reserved: u64 = pool.iter().map(|(size, _)| size.get()).sum();
+            if self.is_valid()
+                && pool.len() < Self::STAGING_POOL_MAX_ENTRIES
+                && reserved + size.get() <= Self::STAGING_POOL_MAX_BYTES
+            {
+                pool.push((size, raw));
+                return;
+            }
+        }
+        unsafe { self.raw().destroy_buffer(raw) };
+    }
+
+    /// Destroy cached buffers outside the pool lock.
+    pub(crate) fn trim_staging_pool(&self) -> bool {
+        let buffers = mem::take(&mut *self.staging_pool.lock());
+        let had_buffers = !buffers.is_empty();
+        for (_, buffer) in buffers {
+            unsafe { self.raw().destroy_buffer(buffer) };
+        }
+        had_buffers
+    }
+
     pub(crate) fn raw(&self) -> &dyn hal::DynDevice {
         self.raw.as_ref()
     }
@@ -529,6 +587,7 @@ impl Device {
             ),
             label: desc.label.to_string(),
             command_allocator,
+            staging_pool: Mutex::new(rank::DEVICE_STAGING_POOL, Vec::new()),
             command_indices: RwLock::new(
                 rank::DEVICE_COMMAND_INDICES,
                 CommandIndices {
@@ -5249,6 +5308,7 @@ impl Device {
     }
 
     fn release_gpu_resources(&self) {
+        self.trim_staging_pool();
         // This is called when the device is lost, which makes every associated
         // resource invalid and unusable. This is an opportunity to release all of
         // the underlying gpu resources, even though the objects remain visible to

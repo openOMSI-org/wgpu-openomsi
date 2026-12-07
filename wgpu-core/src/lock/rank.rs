@@ -98,12 +98,14 @@ macro_rules! define_lock_ranks {
 
 define_lock_ranks! {
     rank COMMAND_BUFFER_DATA "CommandBuffer::data" followed by {
+        DEVICE_STAGING_POOL,
         DEVICE_SNATCHABLE_LOCK,
         DEVICE_USAGE_SCOPES,
         SHARED_TRACKER_INDEX_ALLOCATOR_INNER,
         BUFFER_MAP_STATE,
     }
     rank DEVICE_SNATCHABLE_LOCK "Device::snatchable_lock" followed by {
+        DEVICE_STAGING_POOL,
         SHARED_TRACKER_INDEX_ALLOCATOR_INNER,
         DEVICE_TRACE,
         BUFFER_MAP_STATE,
@@ -111,16 +113,19 @@ define_lock_ranks! {
         // COMMAND_BUFFER_DATA,
     }
     rank BUFFER_MAP_STATE "Buffer::map_state" followed by {
+        DEVICE_STAGING_POOL,
         QUEUE_PENDING_WRITES,
         SHARED_TRACKER_INDEX_ALLOCATOR_INNER,
         DEVICE_TRACE,
     }
     rank QUEUE_PENDING_WRITES "Queue::pending_writes" followed by {
+        DEVICE_STAGING_POOL,
         COMMAND_ALLOCATOR_FREE_ENCODERS,
         SHARED_TRACKER_INDEX_ALLOCATOR_INNER,
         QUEUE_LIFE_TRACKER,
     }
     rank QUEUE_LIFE_TRACKER "Queue::life_tracker" followed by {
+        DEVICE_STAGING_POOL,
         COMMAND_ALLOCATOR_FREE_ENCODERS,
         DEVICE_TRACE,
     }
@@ -129,12 +134,12 @@ define_lock_ranks! {
     }
 
     rank BUFFER_BIND_GROUPS "Buffer::bind_groups" followed by { }
-    rank BUFFER_INITIALIZATION_STATUS "Buffer::initialization_status" followed by { }
+    rank BUFFER_INITIALIZATION_STATUS "Buffer::initialization_status" followed by { DEVICE_STAGING_POOL }
     rank DEVICE_COMMAND_INDICES "Device::command_indices" followed by {}
     rank DEVICE_DEFERRED_DESTROY "Device::deferred_destroy" followed by {}
-    rank DEVICE_FENCE "Device::fence" followed by { }
+    rank DEVICE_FENCE "Device::fence" followed by { DEVICE_STAGING_POOL }
     rank DEVICE_TRACE "Device::trace" followed by { }
-    rank DEVICE_TRACKERS "Device::trackers" followed by { }
+    rank DEVICE_TRACKERS "Device::trackers" followed by { DEVICE_STAGING_POOL }
     rank DEVICE_LOST_CLOSURE "Device::device_lost_closure" followed by { }
     rank DEVICE_USAGE_SCOPES "Device::usage_scopes" followed by { }
     rank IDENTITY_MANAGER_VALUES "IdentityManager::values" followed by { }
@@ -143,7 +148,7 @@ define_lock_ranks! {
     rank SHARED_TRACKER_INDEX_ALLOCATOR_INNER "SharedTrackerIndexAllocator::inner" followed by { }
     rank SURFACE_PRESENTATION "Surface::presentation" followed by { }
     rank TEXTURE_BIND_GROUPS "Texture::bind_groups" followed by { }
-    rank TEXTURE_INITIALIZATION_STATUS "Texture::initialization_status" followed by { }
+    rank TEXTURE_INITIALIZATION_STATUS "Texture::initialization_status" followed by { DEVICE_STAGING_POOL }
     rank TEXTURE_CLEAR_MODE "Texture::clear_mode" followed by { }
     rank TEXTURE_VIEWS "Texture::views" followed by { }
     rank BLAS_BUILT_INDEX "Blas::built_index" followed by { }
@@ -151,6 +156,7 @@ define_lock_ranks! {
     rank TLAS_BUILT_INDEX "Tlas::built_index" followed by { }
     rank TLAS_DEPENDENCIES "Tlas::dependencies" followed by { }
     rank BUFFER_POOL "BufferPool::buffers" followed by { }
+    rank DEVICE_STAGING_POOL "Device::staging_pool" followed by { }
 
     #[cfg(test)]
     rank PAWN "pawn" followed by { ROOK, BISHOP }

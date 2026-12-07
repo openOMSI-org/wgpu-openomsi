@@ -12,6 +12,7 @@ pub fn all_tests(vec: &mut Vec<GpuTestInitializer>) {
         CLEAR_OFFSET_PLUS_SIZE_OUTSIDE_U64_BOUNDS,
         DEVICE_DESTROY_WHILE_WRITING_MAPPED_BUFFER,
         DEVICE_DESTROY_WHILE_READING_MAPPED_BUFFER,
+        REPEATED_STAGING_UPLOADS,
     ]);
 }
 
@@ -534,3 +535,41 @@ static DEVICE_DESTROY_WHILE_READING_MAPPED_BUFFER: GpuTestConfiguration =
                 });
             }
         });
+
+#[gpu_test]
+static REPEATED_STAGING_UPLOADS: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(TestParameters::default())
+    .run_async(|ctx| async move {
+        let dst = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("reused staging destination"),
+            size: 4096,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let readback = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("staging readback"),
+            size: 4096,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        for value in 1..=8u8 {
+            ctx.queue.write_buffer(&dst, 0, &[value; 4096]);
+            ctx.queue.write_buffer(&dst, 1024, &[value + 1; 1024]);
+            let mut encoder = ctx.device.create_command_encoder(&Default::default());
+            encoder.copy_buffer_to_buffer(&dst, 0, &readback, 0, 4096);
+            ctx.queue.submit([encoder.finish()]);
+            readback
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, Result::unwrap);
+            ctx.async_poll(wgpu::PollType::wait_indefinitely())
+                .await
+                .unwrap();
+            {
+                let bytes = readback.slice(..).get_mapped_range();
+                assert!(bytes[..1024].iter().all(|&b| b == value));
+                assert!(bytes[1024..2048].iter().all(|&b| b == value + 1));
+                assert!(bytes[2048..].iter().all(|&b| b == value));
+            }
+            readback.unmap();
+        }
+    });
