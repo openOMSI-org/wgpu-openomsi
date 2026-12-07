@@ -1002,15 +1002,19 @@ impl crate::Device for super::Device {
                 unsafe { self.shared.raw.destroy_buffer(raw, None) };
             })?;
 
-        unsafe {
+        if let Err(error) = unsafe {
             self.shared
                 .raw
                 .bind_buffer_memory(raw, allocation.memory(), allocation.offset())
         }
         .map_err(super::map_host_device_oom_and_ioca_err)
-        .inspect_err(|_| {
+        {
             unsafe { self.shared.raw.destroy_buffer(raw, None) };
-        })?;
+            if let Err(free_error) = self.mem_allocator.lock().free(allocation) {
+                log::error!("Failed to roll back buffer allocation: {free_error}");
+            }
+            return Err(error);
+        }
 
         if let Some(label) = desc.label {
             unsafe { self.shared.set_object_name(raw, label) };
@@ -1151,17 +1155,21 @@ impl crate::Device for super::Device {
                 unsafe { self.shared.raw.destroy_image(image.raw, None) };
             })?;
 
-        self.counters.texture_memory.add(allocation.size() as isize);
-
-        unsafe {
+        if let Err(error) = unsafe {
             self.shared
                 .raw
                 .bind_image_memory(image.raw, allocation.memory(), allocation.offset())
         }
         .map_err(super::map_host_device_oom_err)
-        .inspect_err(|_| {
+        {
             unsafe { self.shared.raw.destroy_image(image.raw, None) };
-        })?;
+            if let Err(free_error) = self.mem_allocator.lock().free(allocation) {
+                log::error!("Failed to roll back texture allocation: {free_error}");
+            }
+            return Err(error);
+        }
+
+        self.counters.texture_memory.add(allocation.size() as isize);
 
         Ok(unsafe {
             self.texture_from_raw(
@@ -2638,13 +2646,18 @@ impl crate::Device for super::Device {
                     self.shared.raw.destroy_buffer(raw_buffer, None);
                 })?;
 
-            self.shared
+            if let Err(error) = self
+                .shared
                 .raw
                 .bind_buffer_memory(raw_buffer, allocation.memory(), allocation.offset())
                 .map_err(super::map_host_device_oom_and_ioca_err)
-                .inspect_err(|_| {
-                    self.shared.raw.destroy_buffer(raw_buffer, None);
-                })?;
+            {
+                self.shared.raw.destroy_buffer(raw_buffer, None);
+                if let Err(free_error) = self.mem_allocator.lock().free(allocation) {
+                    log::error!("Failed to roll back acceleration structure allocation: {free_error}");
+                }
+                return Err(error);
+            }
 
             if let Some(label) = desc.label {
                 self.shared.set_object_name(raw_buffer, label);
@@ -2656,13 +2669,20 @@ impl crate::Device for super::Device {
                 .size(desc.size)
                 .ty(conv::map_acceleration_structure_format(desc.format));
 
-            let raw_acceleration_structure = ray_tracing_functions
+            let raw_acceleration_structure = match ray_tracing_functions
                 .acceleration_structure
                 .create_acceleration_structure(&vk_info, None)
                 .map_err(super::map_host_oom_and_ioca_err)
-                .inspect_err(|_| {
+            {
+                Ok(raw) => raw,
+                Err(error) => {
                     self.shared.raw.destroy_buffer(raw_buffer, None);
-                })?;
+                    if let Err(free_error) = self.mem_allocator.lock().free(allocation) {
+                        log::error!("Failed to roll back acceleration structure allocation: {free_error}");
+                    }
+                    return Err(error);
+                }
+            };
 
             if let Some(label) = desc.label {
                 self.shared
@@ -2674,17 +2694,24 @@ impl crate::Device for super::Device {
                     .query_type(vk::QueryType::ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR)
                     .query_count(1);
 
-                let raw = self
+                let raw = match self
                     .shared
                     .raw
                     .create_query_pool(&vk_info, None)
                     .map_err(super::map_host_device_oom_err)
-                    .inspect_err(|_| {
+                {
+                    Ok(raw) => raw,
+                    Err(error) => {
                         ray_tracing_functions
                             .acceleration_structure
                             .destroy_acceleration_structure(raw_acceleration_structure, None);
                         self.shared.raw.destroy_buffer(raw_buffer, None);
-                    })?;
+                        if let Err(free_error) = self.mem_allocator.lock().free(allocation) {
+                            log::error!("Failed to roll back acceleration structure allocation: {free_error}");
+                        }
+                        return Err(error);
+                    }
+                };
                 Some(raw)
             } else {
                 None
