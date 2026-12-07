@@ -271,8 +271,24 @@ impl crate::CommandEncoder for super::CommandEncoder {
     unsafe fn end_encoding(&mut self) -> Result<super::CommandBuffer, crate::DeviceError> {
         Ok(mem::take(&mut self.cmd_buffer))
     }
-    unsafe fn reset_all<I>(&mut self, _command_buffers: I) {
-        //TODO: could re-use the allocations in all these command buffers
+    unsafe fn reset_all<I: Iterator<Item = super::CommandBuffer>>(&mut self, command_buffers: I) {
+        const MAX_RETAINED_BYTES: usize = 4 * 1024 * 1024;
+        for mut buffer in command_buffers {
+            let command_bytes = buffer.commands.capacity().saturating_mul(size_of::<C>());
+            let query_bytes = buffer
+                .queries
+                .capacity()
+                .saturating_mul(size_of::<glow::Query>());
+            let bytes = command_bytes
+                .saturating_add(query_bytes)
+                .saturating_add(buffer.data_bytes.capacity());
+            if bytes <= MAX_RETAINED_BYTES
+                && buffer.commands.capacity() > self.cmd_buffer.commands.capacity()
+            {
+                buffer.clear();
+                self.cmd_buffer = buffer;
+            }
+        }
     }
 
     unsafe fn transition_buffers<'a, T>(&mut self, barriers: T)
