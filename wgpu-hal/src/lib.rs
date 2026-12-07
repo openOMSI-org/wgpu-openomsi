@@ -422,6 +422,7 @@ impl From<gpu_allocator::AllocationError> for DeviceError {
 // and remove this type.
 // https://github.com/Traverse-Research/gpu-allocator/issues/295
 #[cfg_attr(not(any(dx12, vulkan)), expect(dead_code))]
+#[derive(Clone, Copy)]
 pub(crate) struct AllocationSizes {
     pub(crate) min_device_memblock_size: u64,
     pub(crate) max_device_memblock_size: u64,
@@ -467,6 +468,16 @@ impl AllocationSizes {
                     max_host_memblock_size: host_size.end.clamp(4 * MB, 256 * MB),
                 }
             }
+        }
+    }
+    /// Keep the transient pool's retained blocks small.
+    #[allow(dead_code, reason = "only Vulkan uses a separate transient allocator")]
+    pub(crate) fn transient(self) -> Self {
+        const MIN: u64 = 4 * 1024 * 1024;
+        Self {
+            min_device_memblock_size: (self.min_device_memblock_size / 4).max(MIN),
+            min_host_memblock_size: (self.min_host_memblock_size / 4).max(MIN),
+            ..self
         }
     }
 }

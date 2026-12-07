@@ -30,6 +30,7 @@ pub mod conv;
 mod device;
 mod drm;
 mod instance;
+mod memory;
 mod sampler;
 mod semaphore_list;
 mod swapchain;
@@ -56,6 +57,9 @@ use naga::FastHashMap;
 use wgt::InternalCounter;
 
 use semaphore_list::SemaphoreList;
+
+pub use memory::MemoryAllocation;
+use memory::{MemoryAllocators, MemoryPool};
 
 use crate::vulkan::semaphore_list::{SemaphoreListMode, SemaphoreType};
 
@@ -518,7 +522,7 @@ impl Drop for DeviceShared {
 }
 
 pub struct Device {
-    mem_allocator: Mutex<gpu_allocator::vulkan::Allocator>,
+    mem_allocator: MemoryAllocators,
     desc_allocator:
         Mutex<gpu_descriptor::DescriptorAllocator<vk::DescriptorPool, vk::DescriptorSet>>,
     valid_ash_memory_types: u32,
@@ -633,7 +637,7 @@ impl Drop for Queue {
 }
 #[derive(Debug)]
 enum BufferMemoryBacking {
-    Managed(gpu_allocator::vulkan::Allocation),
+    Managed(MemoryAllocation),
     VulkanMemory {
         memory: vk::DeviceMemory,
         offset: u64,
@@ -703,7 +707,7 @@ impl crate::DynBuffer for Buffer {}
 pub struct AccelerationStructure {
     raw: vk::AccelerationStructureKHR,
     buffer: vk::Buffer,
-    allocation: gpu_allocator::vulkan::Allocation,
+    allocation: MemoryAllocation,
     compacted_size_query: Option<vk::QueryPool>,
 }
 
@@ -712,7 +716,7 @@ impl crate::DynAccelerationStructure for AccelerationStructure {}
 #[derive(Debug)]
 pub enum TextureMemory {
     // shared memory in GPU allocator (owned by wgpu-hal)
-    Allocation(gpu_allocator::vulkan::Allocation),
+    Allocation(MemoryAllocation),
 
     // dedicated memory (owned by wgpu-hal)
     Dedicated(vk::DeviceMemory),
