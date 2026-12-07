@@ -280,11 +280,11 @@ impl crate::CommandEncoder for super::CommandEncoder {
             let command_bytes = buffer
                 .commands
                 .capacity()
-                .saturating_mul(mem::size_of::<C>());
+                .saturating_mul(size_of::<C>());
             let query_bytes = buffer
                 .queries
                 .capacity()
-                .saturating_mul(mem::size_of::<glow::Query>());
+                .saturating_mul(size_of::<glow::Query>());
             let bytes = command_bytes
                 .saturating_add(query_bytes)
                 .saturating_add(buffer.data_bytes.capacity());
