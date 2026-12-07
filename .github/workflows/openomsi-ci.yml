@@ -1,0 +1,133 @@
+name: openOMSI WGPU CI
+
+on:
+  pull_request:
+  push:
+    branches: [trunk, "openomsi/v29"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  native:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows x64 (DX12 FXC/DXC, Vulkan, GLES/ANGLE compile)
+            os: windows-2022
+            features: std,wgsl,dx12,vulkan,gles,angle,noop
+          - name: Linux x64 (Vulkan and GLES)
+            os: ubuntu-24.04
+            features: std,wgsl,vulkan,gles,noop
+          - name: macOS ARM64 (Metal compile)
+            os: macos-14
+            features: std,wgsl,metal,noop
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install repository Rust toolchain
+        shell: bash
+        run: rustup show
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          key: openomsi-native-${{ matrix.os }}
+      - name: Linux software graphics drivers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libgl1-mesa-dri libegl1 libgl1 xvfb xauth
+      - name: Check game-facing features
+        run: cargo clippy --locked -p wgpu --no-default-features --features "${{ matrix.features }}" -- -D warnings
+      - name: Windows DX12 FXC / WARP render and readback
+        if: runner.os == 'Windows'
+        env:
+          OPENOMSI_TEST_BACKEND: dx12
+          WGPU_DX12_COMPILER: fxc
+        run: cargo test --locked -p wgpu-test --test openomsi_smoke -- --ignored --nocapture
+      - name: Windows DX12 static DXC / WARP render and readback
+        if: runner.os == 'Windows'
+        env:
+          OPENOMSI_TEST_BACKEND: dx12
+          WGPU_DX12_COMPILER: staticdxc
+        run: cargo test --locked -p wgpu-test --test openomsi_smoke -- --ignored --nocapture
+      - name: Linux Vulkan software render and readback
+        if: runner.os == 'Linux'
+        env:
+          OPENOMSI_TEST_BACKEND: vulkan
+        run: |
+          export VK_DRIVER_FILES="$(find /usr/share/vulkan/icd.d -name 'lvp_icd*.json' -print -quit)"
+          test -n "$VK_DRIVER_FILES"
+          cargo test --locked -p wgpu-test --test openomsi_smoke -- --ignored --nocapture
+      - name: Linux GLES software render and readback
+        if: runner.os == 'Linux'
+        env:
+          OPENOMSI_TEST_BACKEND: gl
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: xvfb-run -a cargo test --locked -p wgpu-test --test openomsi_smoke -- --ignored --nocapture
+
+  android:
+    name: Android ARM64 (Vulkan/GLES compile)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup target add aarch64-linux-android
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          key: openomsi-android-arm64
+      - name: Check native Android features
+        run: |
+          export CC_aarch64_linux_android="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          cargo check --locked -p wgpu --target aarch64-linux-android --no-default-features --features std,wgsl,vulkan,gles,noop
+
+  shaders:
+    name: Rust format and Naga shader tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup show
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6
+        with:
+          key: openomsi-naga
+      - run: cargo fmt --all -- --check
+      - run: cargo test --locked -p naga --lib --all-features
+      - run: cargo test --locked -p naga --test naga --all-features snapshots
+      - name: Verify shader snapshots
+        run: git diff --exit-code -- naga/tests/out
+
+  dependencies:
+    name: Dependency advisories, licenses and sources
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25
+        with:
+          command: check
+          arguments: --all-features --workspace
+          rust-version: "1.96.1"
