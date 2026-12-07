@@ -190,7 +190,15 @@ impl<'a> DeviceAllocationContext<'a> {
         };
 
         if let Some(label) = desc.label {
-            resource.set_name(label)?;
+            if let Err(error) = resource.set_name(label) {
+                drop(resource);
+                if let AllocationInner::Placed { inner } = allocation.inner {
+                    if let Err(free_error) = self.mem_allocator.inner.lock().free(inner) {
+                        log::error!("Failed to roll back named allocation: {free_error}");
+                    }
+                }
+                return Err(error);
+            }
         }
 
         self.counters.buffer_memory.add(allocation.size() as isize);
@@ -214,7 +222,15 @@ impl<'a> DeviceAllocationContext<'a> {
         };
 
         if let Some(label) = desc.label {
-            resource.set_name(label)?;
+            if let Err(error) = resource.set_name(label) {
+                drop(resource);
+                if let AllocationInner::Placed { inner } = allocation.inner {
+                    if let Err(free_error) = self.mem_allocator.inner.lock().free(inner) {
+                        log::error!("Failed to roll back named allocation: {free_error}");
+                    }
+                }
+                return Err(error);
+            }
         }
 
         self.counters.texture_memory.add(allocation.size() as isize);
@@ -238,7 +254,15 @@ impl<'a> DeviceAllocationContext<'a> {
         };
 
         if let Some(label) = desc.label {
-            resource.set_name(label)?;
+            if let Err(error) = resource.set_name(label) {
+                drop(resource);
+                if let AllocationInner::Placed { inner } = allocation.inner {
+                    if let Err(free_error) = self.mem_allocator.inner.lock().free(inner) {
+                        log::error!("Failed to roll back named allocation: {free_error}");
+                    }
+                }
+                return Err(error);
+            }
         }
 
         self.counters
@@ -301,7 +325,7 @@ impl<'a> DeviceAllocationContext<'a> {
 
         let allocation = allocator.allocate(&allocation_desc)?;
         let mut resource = None;
-        unsafe {
+        let result = unsafe {
             self.raw.CreatePlacedResource(
                 allocation.heap(),
                 allocation.offset(),
@@ -311,9 +335,19 @@ impl<'a> DeviceAllocationContext<'a> {
                 &mut resource,
             )
         }
-        .into_device_result("Placed buffer creation")?;
+        .into_device_result("Placed buffer creation")
+        .and_then(|()| resource.take().ok_or(crate::DeviceError::Unexpected));
 
-        let resource = resource.ok_or(crate::DeviceError::Unexpected)?;
+        let resource = match result {
+            Ok(resource) => resource,
+            Err(error) => {
+                drop(resource);
+                if let Err(free_error) = allocator.free(allocation) {
+                    log::error!("Failed to roll back placed allocation: {free_error}");
+                }
+                return Err(error);
+            }
+        };
         let wrapped_allocation = Allocation::placed(allocation, AllocationType::Buffer);
 
         Ok((resource, wrapped_allocation))
@@ -340,7 +374,7 @@ impl<'a> DeviceAllocationContext<'a> {
 
         let allocation = allocator.allocate(&allocation_desc)?;
         let mut resource = None;
-        unsafe {
+        let result = unsafe {
             self.raw.CreatePlacedResource(
                 allocation.heap(),
                 allocation.offset(),
@@ -350,9 +384,19 @@ impl<'a> DeviceAllocationContext<'a> {
                 &mut resource,
             )
         }
-        .into_device_result("Placed texture creation")?;
+        .into_device_result("Placed texture creation")
+        .and_then(|()| resource.take().ok_or(crate::DeviceError::Unexpected));
 
-        let resource = resource.ok_or(crate::DeviceError::Unexpected)?;
+        let resource = match result {
+            Ok(resource) => resource,
+            Err(error) => {
+                drop(resource);
+                if let Err(free_error) = allocator.free(allocation) {
+                    log::error!("Failed to roll back placed allocation: {free_error}");
+                }
+                return Err(error);
+            }
+        };
         let wrapped_allocation = Allocation::placed(allocation, AllocationType::Texture);
 
         Ok((resource, wrapped_allocation))
@@ -379,7 +423,7 @@ impl<'a> DeviceAllocationContext<'a> {
 
         let allocation = allocator.allocate(&allocation_desc)?;
         let mut resource = None;
-        unsafe {
+        let result = unsafe {
             self.raw.CreatePlacedResource(
                 allocation.heap(),
                 allocation.offset(),
@@ -389,9 +433,19 @@ impl<'a> DeviceAllocationContext<'a> {
                 &mut resource,
             )
         }
-        .into_device_result("Placed acceleration structure creation")?;
+        .into_device_result("Placed acceleration structure creation")
+        .and_then(|()| resource.take().ok_or(crate::DeviceError::Unexpected));
 
-        let resource = resource.ok_or(crate::DeviceError::Unexpected)?;
+        let resource = match result {
+            Ok(resource) => resource,
+            Err(error) => {
+                drop(resource);
+                if let Err(free_error) = allocator.free(allocation) {
+                    log::error!("Failed to roll back placed allocation: {free_error}");
+                }
+                return Err(error);
+            }
+        };
         let wrapped_allocation =
             Allocation::placed(allocation, AllocationType::AccelerationStructure);
 
