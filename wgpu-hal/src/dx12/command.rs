@@ -173,6 +173,7 @@ impl super::CommandEncoder {
     unsafe fn begin_pass(&mut self, kind: super::PassKind, label: crate::Label) {
         let list = self.list.as_ref().unwrap();
         self.pass.kind = kind;
+        self.pass.topology = None;
         if let Some(label) = label {
             let (wide_label, size) = self.temp.prepare_marker(label);
             unsafe { list.BeginEvent(0, Some(wide_label.as_ptr().cast()), size) };
@@ -1406,7 +1407,10 @@ impl crate::CommandEncoder for super::CommandEncoder {
         };
 
         unsafe { list.SetPipelineState(&pipeline.raw) };
-        unsafe { list.IASetPrimitiveTopology(pipeline.topology) };
+        if self.pass.topology != Some(pipeline.topology) {
+            unsafe { list.IASetPrimitiveTopology(pipeline.topology) };
+            self.pass.topology = Some(pipeline.topology);
+        }
 
         for (index, (vb, &stride)) in self
             .pass
