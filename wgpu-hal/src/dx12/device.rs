@@ -45,7 +45,7 @@ impl super::Device {
         present_queue: Direct3D12::ID3D12CommandQueue,
         features: wgt::Features,
         limits: &wgt::Limits,
-        memory_hints: &wgt::MemoryHints,
+        allocation_sizes: crate::AllocationSizes,
         private_caps: super::PrivateCapabilities,
         library: &Arc<D3D12Lib>,
         dcomp_lib: &Arc<DCompLib>,
@@ -61,7 +61,7 @@ impl super::Device {
         }
 
         let mem_allocator =
-            suballocation::Allocator::new(&raw, memory_hints, memory_budget_thresholds)?;
+            suballocation::Allocator::new(&raw, allocation_sizes, memory_budget_thresholds)?;
 
         let idle_fence: Direct3D12::ID3D12Fence = unsafe {
             profiling::scope!("ID3D12Device::CreateFence");
@@ -807,7 +807,6 @@ impl crate::Device for super::Device {
             intermediate_copy_bufs: Vec::new(),
             null_rtv_handle: self.null_rtv_handle,
             list: None,
-            descriptor_heaps_bound: false,
             free_lists: Vec::new(),
             pass: super::PassState::new(),
             temp: super::Temp::default(),
