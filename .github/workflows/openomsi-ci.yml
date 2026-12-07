@@ -3,7 +3,7 @@ name: openOMSI WGPU CI
 on:
   pull_request:
   push:
-    branches: [trunk, "openomsi/v29"]
+    branches: ["openomsi/v29"]
   workflow_dispatch:
     inputs:
       full_gpu_suite:
