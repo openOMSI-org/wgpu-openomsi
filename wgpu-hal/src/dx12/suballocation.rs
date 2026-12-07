@@ -72,10 +72,9 @@ pub(crate) struct Allocator {
 impl Allocator {
     pub(crate) fn new(
         raw: &Direct3D12::ID3D12Device,
-        memory_hints: &wgt::MemoryHints,
+        allocation_sizes: AllocationSizes,
         memory_budget_thresholds: wgt::MemoryBudgetThresholds,
     ) -> Result<Self, crate::DeviceError> {
-        let allocation_sizes = AllocationSizes::from_memory_hints(memory_hints);
         let device_memblock_size = allocation_sizes.min_device_memblock_size;
         let host_memblock_size = allocation_sizes.min_host_memblock_size;
 

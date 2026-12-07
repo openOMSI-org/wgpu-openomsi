@@ -1061,7 +1061,7 @@ impl crate::Adapter for super::Adapter {
             queue.clone(),
             features,
             limits,
-            memory_hints,
+            crate::AllocationSizes::for_adapter(memory_hints, unsafe { self.memory_info() }),
             self.private_caps,
             &self.library,
             &self.dcomp_lib,

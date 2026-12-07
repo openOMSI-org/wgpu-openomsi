@@ -2797,7 +2797,9 @@ impl super::Adapter {
             signal_semaphores: Mutex::new(SemaphoreList::new(SemaphoreListMode::Signal)),
         };
 
-        let allocation_sizes = AllocationSizes::from_memory_hints(memory_hints);
+        let allocation_sizes = AllocationSizes::for_adapter(memory_hints, unsafe {
+            <Self as crate::Adapter>::memory_info(self)
+        });
 
         let buffer_device_address = enabled_extensions.contains(&khr::buffer_device_address::NAME);
 

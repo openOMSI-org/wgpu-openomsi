@@ -433,8 +433,6 @@ pub(crate) struct AllocationSizes {
 impl AllocationSizes {
     #[allow(dead_code)] // may be unused on some platforms
     pub(crate) fn from_memory_hints(memory_hints: &wgt::MemoryHints) -> Self {
-        // TODO: the allocator's configuration should take hardware capability into
-        // account.
         const MB: u64 = 1024 * 1024;
 
         match memory_hints {
@@ -479,6 +477,91 @@ impl AllocationSizes {
             min_host_memblock_size: (self.min_host_memblock_size / 4).max(MIN),
             ..self
         }
+    }
+
+    /// Reduce reservation granularity on memory-constrained adapters. Preserve
+    /// explicit Manual and Performance policies and fall back to the existing
+    /// defaults if the driver cannot report capacity.
+    #[allow(dead_code)]
+    pub(crate) fn for_adapter(
+        memory_hints: &wgt::MemoryHints,
+        info: Option<wgt::AdapterMemoryInfo>,
+    ) -> Self {
+        let mut sizes = Self::from_memory_hints(memory_hints);
+        if !matches!(memory_hints, wgt::MemoryHints::MemoryUsage) {
+            return sizes;
+        }
+        const MIB: u64 = 1024 * 1024;
+        let Some(info) = info else {
+            return sizes;
+        };
+        let physical = if info.dedicated_bytes != 0 {
+            info.dedicated_bytes
+        } else {
+            info.shared_bytes
+        };
+        let budget = info.budget_bytes.filter(|&bytes| bytes != 0);
+        let capacity = match (physical, budget) {
+            (0, None) => return sizes,
+            (0, Some(budget)) => budget,
+            (physical, None) => physical,
+            (physical, Some(budget)) => physical.min(budget),
+        };
+        let max_device = if capacity <= 2048 * MIB {
+            16 * MIB
+        } else if capacity <= 4096 * MIB {
+            32 * MIB
+        } else {
+            return sizes;
+        };
+        sizes.max_device_memblock_size = max_device.max(sizes.min_device_memblock_size);
+        sizes.max_host_memblock_size = (max_device / 2).max(sizes.min_host_memblock_size);
+        sizes
+    }
+}
+
+#[cfg(test)]
+mod openomsi_allocation_sizes_tests {
+    use super::AllocationSizes;
+
+    const MIB: u64 = 1024 * 1024;
+
+    #[test]
+    fn memory_usage_respects_capacity_and_explicit_hints() {
+        let info = || wgt::AdapterMemoryInfo {
+            dedicated_bytes: 4 * 1024 * MIB,
+            shared_bytes: 8 * 1024 * MIB,
+            budget_bytes: Some(2 * 1024 * MIB),
+            usage_bytes: None,
+        };
+        let small = AllocationSizes::for_adapter(&wgt::MemoryHints::MemoryUsage, Some(info()));
+        assert_eq!(small.max_device_memblock_size, 16 * MIB);
+        assert_eq!(small.max_host_memblock_size, 8 * MIB);
+        let unknown = AllocationSizes::for_adapter(&wgt::MemoryHints::MemoryUsage, None);
+        assert_eq!(unknown.max_device_memblock_size, 64 * MIB);
+        let performance =
+            AllocationSizes::for_adapter(&wgt::MemoryHints::Performance, Some(info()));
+        assert_eq!(performance.max_device_memblock_size, 256 * MIB);
+        let manual = wgt::MemoryHints::Manual {
+            suballocated_device_memory_block_size: 32 * MIB..128 * MIB,
+        };
+        assert_eq!(
+            AllocationSizes::for_adapter(&manual, Some(info())).max_device_memblock_size,
+            128 * MIB
+        );
+    }
+
+    #[test]
+    fn unified_memory_uses_shared_capacity_when_budget_is_missing() {
+        let info = wgt::AdapterMemoryInfo {
+            dedicated_bytes: 0,
+            shared_bytes: 4 * 1024 * MIB,
+            budget_bytes: None,
+            usage_bytes: None,
+        };
+        let sizes = AllocationSizes::for_adapter(&wgt::MemoryHints::MemoryUsage, Some(info));
+        assert_eq!(sizes.max_device_memblock_size, 32 * MIB);
+        assert_eq!(sizes.max_host_memblock_size, 16 * MIB);
     }
 }
 
