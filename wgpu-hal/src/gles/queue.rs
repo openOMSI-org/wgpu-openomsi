@@ -1276,7 +1276,9 @@ impl super::Queue {
                 ) {
                     flags |= glow::SHADER_STORAGE_BARRIER_BIT;
                 }
-                unsafe { gl.memory_barrier(flags) };
+                if flags != 0 {
+                    unsafe { gl.memory_barrier(flags) };
+                }
             }
             // because `STORAGE_WRITE_ONLY` and `STORAGE_READ_WRITE` are only states
             // we can transit from due OpenGL memory barriers are used to make _subsequent_
@@ -1307,7 +1309,9 @@ impl super::Queue {
                 ) {
                     flags |= glow::FRAMEBUFFER_BARRIER_BIT;
                 }
-                unsafe { gl.memory_barrier(flags) };
+                if flags != 0 {
+                    unsafe { gl.memory_barrier(flags) };
+                }
             }
             C::SetViewport {
                 ref rect,
