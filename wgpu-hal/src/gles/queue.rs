@@ -9,6 +9,15 @@ use super::{conv::is_layered_target, lock, Command as C, PrivateCapabilities};
 
 const DEBUG_ID: u32 = 0;
 
+// Scoped to a single command buffer replay under the GL context lock.
+// Unknown values are never treated as matching actual GL state.
+#[derive(Default)]
+struct ReplayState {
+    program: Option<glow::Program>,
+    active_texture: Option<u32>,
+    samplers: [Option<Option<glow::Sampler>>; super::MAX_TEXTURE_SLOTS],
+}
+
 fn extract_marker<'a>(data: &'a [u8], range: &core::ops::Range<u32>) -> &'a str {
     core::str::from_utf8(&data[range.start as usize..range.end as usize]).unwrap()
 }
@@ -193,6 +202,7 @@ impl super::Queue {
         &self,
         gl: &glow::Context,
         command: &C,
+        replay: &mut ReplayState,
         #[cfg_attr(target_arch = "wasm32", allow(unused))] data_bytes: &[u8],
         queries: &[glow::Query],
     ) {
@@ -1207,6 +1217,7 @@ impl super::Queue {
                     && is_srgb
                 {
                     unsafe { self.perform_shader_clear(gl, draw_buffer, *color) };
+                    replay.program = None;
                 } else {
                     unsafe { gl.clear_buffer_f32_slice(glow::COLOR, draw_buffer, color) };
                 }
@@ -1447,7 +1458,10 @@ impl super::Queue {
                 }
             }
             C::SetProgram(program) => {
-                unsafe { gl.use_program(Some(program)) };
+                if replay.program != Some(program) {
+                    unsafe { gl.use_program(Some(program)) };
+                    replay.program = Some(program);
+                }
             }
             C::SetPrimitive(ref state) => {
                 unsafe { gl.front_face(state.front_face) };
@@ -1561,7 +1575,11 @@ impl super::Queue {
                 unsafe { gl.bind_buffer_range(target, slot, Some(buffer), offset, size) };
             }
             C::BindSampler(texture_index, sampler) => {
-                unsafe { gl.bind_sampler(texture_index, sampler) };
+                let cached = &mut replay.samplers[texture_index as usize];
+                if *cached != Some(sampler) {
+                    unsafe { gl.bind_sampler(texture_index, sampler) };
+                    *cached = Some(sampler);
+                }
             }
             C::BindTexture {
                 slot,
@@ -1570,7 +1588,10 @@ impl super::Queue {
                 aspects,
                 ref mip_levels,
             } => {
-                unsafe { gl.active_texture(glow::TEXTURE0 + slot) };
+                if replay.active_texture != Some(slot) {
+                    unsafe { gl.active_texture(glow::TEXTURE0 + slot) };
+                    replay.active_texture = Some(slot);
+                }
                 unsafe { gl.bind_texture(target, Some(texture)) };
 
                 unsafe {
@@ -1923,8 +1944,17 @@ impl crate::Queue for super::Queue {
                 }
             }
 
+            let mut replay = ReplayState::default();
             for command in cmd_buf.commands.iter() {
-                unsafe { self.process(gl, command, &cmd_buf.data_bytes, &cmd_buf.queries) };
+                unsafe {
+                    self.process(
+                        gl,
+                        command,
+                        &mut replay,
+                        &cmd_buf.data_bytes,
+                        &cmd_buf.queries,
+                    )
+                };
             }
 
             if cmd_buf.label.is_some()
