@@ -7,6 +7,28 @@ use hashbrown::hash_map::Entry;
 const ALLOCATION_GRANULARITY: u32 = 16;
 const DST_IMAGE_LAYOUT: vk::ImageLayout = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
 
+// The original 32-bit stage/access flag values are preserved by sync2.
+fn stage2(stage: vk::PipelineStageFlags) -> vk::PipelineStageFlags2 {
+    vk::PipelineStageFlags2::from_raw(u64::from(stage.as_raw()))
+}
+
+fn access2(access: vk::AccessFlags) -> vk::AccessFlags2 {
+    vk::AccessFlags2::from_raw(u64::from(access.as_raw()))
+}
+
+impl super::DeviceShared {
+    unsafe fn pipeline_barrier2(&self, command: vk::CommandBuffer, info: &vk::DependencyInfo<'_>) {
+        match self.extension_fns.synchronization2.as_ref().unwrap() {
+            super::ExtensionFn::Extension(extension) => unsafe {
+                extension.cmd_pipeline_barrier2(command, info)
+            },
+            super::ExtensionFn::Promoted => unsafe {
+                self.raw.cmd_pipeline_barrier2(command, info)
+            },
+        }
+    }
+}
+
 impl super::Texture {
     fn map_buffer_copies<T>(&self, regions: T) -> impl Iterator<Item = vk::BufferImageCopy>
     where
@@ -195,6 +217,31 @@ impl crate::CommandEncoder for super::CommandEncoder {
     where
         T: Iterator<Item = crate::BufferBarrier<'a, super::Buffer>>,
     {
+        if self.device.extension_fns.synchronization2.is_some() {
+            let vk_barriers = &mut self.temp.buffer_barriers2;
+            vk_barriers.clear();
+            for bar in barriers {
+                let (src_stage, src_access) = conv::map_buffer_usage_to_barrier(bar.usage.from);
+                let (dst_stage, dst_access) = conv::map_buffer_usage_to_barrier(bar.usage.to);
+                vk_barriers.push(
+                    vk::BufferMemoryBarrier2::default()
+                        .src_stage_mask(stage2(src_stage))
+                        .src_access_mask(access2(src_access))
+                        .dst_stage_mask(stage2(dst_stage))
+                        .dst_access_mask(access2(dst_access))
+                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .buffer(bar.buffer.raw)
+                        .size(vk::WHOLE_SIZE),
+                );
+            }
+            if !vk_barriers.is_empty() {
+                let info = vk::DependencyInfo::default().buffer_memory_barriers(vk_barriers);
+                unsafe { self.device.pipeline_barrier2(self.active, &info) };
+            }
+            return;
+        }
+
         //Note: this is done so that we never end up with empty stage flags
         let mut src_stages = vk::PipelineStageFlags::TOP_OF_PIPE;
         let mut dst_stages = vk::PipelineStageFlags::BOTTOM_OF_PIPE;
@@ -235,6 +282,41 @@ impl crate::CommandEncoder for super::CommandEncoder {
     where
         T: Iterator<Item = crate::TextureBarrier<'a, super::Texture>>,
     {
+        if self.device.extension_fns.synchronization2.is_some() {
+            let vk_barriers = &mut self.temp.image_barriers2;
+            vk_barriers.clear();
+            for bar in barriers {
+                let range = conv::map_subresource_range_combined_aspect(
+                    &bar.range,
+                    bar.texture.format,
+                    &self.device.private_caps,
+                );
+                let (src_stage, src_access) = conv::map_texture_usage_to_barrier(bar.usage.from);
+                let (dst_stage, dst_access) = conv::map_texture_usage_to_barrier(bar.usage.to);
+                vk_barriers.push(
+                    vk::ImageMemoryBarrier2::default()
+                        .src_stage_mask(stage2(src_stage))
+                        .src_access_mask(access2(src_access))
+                        .dst_stage_mask(stage2(dst_stage))
+                        .dst_access_mask(access2(dst_access))
+                        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                        .old_layout(conv::derive_image_layout(
+                            bar.usage.from,
+                            bar.texture.format,
+                        ))
+                        .new_layout(conv::derive_image_layout(bar.usage.to, bar.texture.format))
+                        .image(bar.texture.raw)
+                        .subresource_range(range),
+                );
+            }
+            if !vk_barriers.is_empty() {
+                let info = vk::DependencyInfo::default().image_memory_barriers(vk_barriers);
+                unsafe { self.device.pipeline_barrier2(self.active, &info) };
+            }
+            return;
+        }
+
         let mut src_stages = vk::PipelineStageFlags::empty();
         let mut dst_stages = vk::PipelineStageFlags::empty();
         let vk_barriers = &mut self.temp.image_barriers;
