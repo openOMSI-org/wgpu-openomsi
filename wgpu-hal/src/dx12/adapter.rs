@@ -492,6 +492,10 @@ impl super::Adapter {
             | wgt::Features::EXTERNAL_TEXTURE
             | wgt::Features::MEMORY_DECORATION_COHERENT;
 
+        if driver_version.is_ok() {
+            features |= wgt::Features::PIPELINE_CACHE;
+        }
+
         //TODO: in order to expose this, we need to run a compute shader
         // that extract the necessary statistics out of the D3D12 result.
         // Alternatively, we could allocate a buffer for the query set,

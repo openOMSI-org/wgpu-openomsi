@@ -80,6 +80,7 @@ mod descriptor;
 mod device;
 mod device_creation;
 mod instance;
+mod pipeline_cache;
 mod pipeline_desc;
 mod sampler;
 mod shader_compilation;
@@ -764,6 +765,7 @@ pub struct Device {
     mem_allocator: Allocator,
     compiler_container: Arc<shader_compilation::CompilerContainer>,
     shader_cache: Mutex<ShaderCache>,
+    compiler_cache_identity: std::sync::OnceLock<Option<Vec<u8>>>,
     counters: Arc<wgt::HalCounters>,
 }
 
@@ -1182,6 +1184,7 @@ unsafe impl Sync for PipelineLayoutSpecialConstants {}
 #[derive(Debug)]
 pub struct PipelineLayout {
     shared: PipelineLayoutShared,
+    cache_signature: Vec<u8>,
     // Storing for each associated bind group, which tables we created
     // in the root signature. This is required for binding descriptor sets.
     bind_group_infos: [Option<BindGroupInfo>; crate::MAX_BIND_GROUPS],
@@ -1271,7 +1274,7 @@ unsafe impl Send for ComputePipeline {}
 unsafe impl Sync for ComputePipeline {}
 
 #[derive(Debug)]
-pub struct PipelineCache;
+pub struct PipelineCache(pipeline_cache::Cache);
 
 impl crate::DynPipelineCache for PipelineCache {}
 
