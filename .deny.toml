@@ -72,6 +72,10 @@ ignore = [
     # `bincode` is no longer maintained https://rustsec.org/advisories/RUSTSEC-2025-0141
     # We only use it directly for tests and tools. It is also used indirectly via deno.
     "RUSTSEC-2025-0141",
+    # Temporary exception: unmaintained transitive font parser via winit/sctk-adwaita
+    # in examples and test tooling; no safe upgrade in this dependency chain yet.
+    # Revisit when winit migrates its font stack. Other advisories remain enforced.
+    "RUSTSEC-2026-0192",
 ]
 
 [licenses]
