@@ -109,8 +109,12 @@ impl CompilerContainer {
             Self::Fxc(compiler) => module_identity(compiler.fxc.d3dcompile_fn as *const ()),
             Self::DynamicDxc(compiler) => {
                 let symbol = unsafe {
-                    compiler._dxc.lib.get::<unsafe extern "system" fn()>(c"DxcCreateInstance".to_bytes())
-                }.ok()?;
+                    compiler
+                        ._dxc
+                        .lib
+                        .get::<unsafe extern "system" fn()>(c"DxcCreateInstance".to_bytes())
+                }
+                .ok()?;
                 let mut identity = module_identity(*symbol as *const ())?;
                 identity.extend_from_slice(&dxc_identity(&compiler.compiler)?);
                 Some(identity)

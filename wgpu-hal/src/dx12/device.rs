@@ -417,7 +417,12 @@ impl super::Device {
             let mut disk_key = super::pipeline_cache::Key::new(b"shader");
             disk_key.part(identity);
             disk_key.part(&[
-                u8::from(self.shared.private_caps.instance_flags.contains(wgt::InstanceFlags::DEBUG)),
+                u8::from(
+                    self.shared
+                        .private_caps
+                        .instance_flags
+                        .contains(wgt::InstanceFlags::DEBUG),
+                ),
                 u8::from(self.shared.private_caps.workarounds.avoid_shader_debug_info),
                 u8::from(self.features.contains(wgt::Features::SHADER_F16)),
             ]);
@@ -427,9 +432,7 @@ impl super::Device {
             disk_key.part(key.source.as_bytes());
             Some(disk_key.finish())
         });
-        let persistent_hit = persistent_key
-            .as_ref()
-            .and_then(|key| cache?.0.get(key));
+        let persistent_hit = persistent_key.as_ref().and_then(|key| cache?.0.get(key));
         let compiled_shader = if let Some(bytes) = persistent_hit {
             super::CompiledShader::Precompiled(bytes.to_vec())
         } else {
@@ -443,7 +446,9 @@ impl super::Device {
             )?;
             if let (Some(cache), Some(key)) = (cache, persistent_key) {
                 let native = compiled.create_native_shader();
-                if native.BytecodeLength != 0 && native.BytecodeLength <= super::pipeline_cache::LIMIT {
+                if native.BytecodeLength != 0
+                    && native.BytecodeLength <= super::pipeline_cache::LIMIT
+                {
                     let bytes = unsafe {
                         core::slice::from_raw_parts(
                             native.pShaderBytecode.cast::<u8>(),
@@ -1975,7 +1980,13 @@ impl crate::Device for super::Device {
         let blob_fs = match desc.fragment_stage {
             Some(ref stage) => {
                 shader_stages |= wgt::ShaderStages::FRAGMENT;
-                Some(self.load_shader(stage, desc.layout, naga::ShaderStage::Fragment, None, desc.cache)?)
+                Some(self.load_shader(
+                    stage,
+                    desc.layout,
+                    naga::ShaderStage::Fragment,
+                    None,
+                    desc.cache,
+                )?)
             }
             None => None,
         };
@@ -2241,12 +2252,9 @@ impl crate::Device for super::Device {
                 }
             }
         };
-        let raw = super::pipeline_cache::create_pso(
-            desc.cache.map(|cache| &cache.0),
-            cache_key,
-            create,
-        )
-        .map_err(|err| crate::PipelineError::Linkage(shader_stages, err.to_string()))?;
+        let raw =
+            super::pipeline_cache::create_pso(desc.cache.map(|cache| &cache.0), cache_key, create)
+                .map_err(|err| crate::PipelineError::Linkage(shader_stages, err.to_string()))?;
 
         if let Some(label) = desc.label {
             raw.set_name(label)?;
@@ -2274,8 +2282,13 @@ impl crate::Device for super::Device {
             super::PipelineCache,
         >,
     ) -> Result<super::ComputePipeline, crate::PipelineError> {
-        let blob_cs =
-            self.load_shader(&desc.stage, desc.layout, naga::ShaderStage::Compute, None, desc.cache)?;
+        let blob_cs = self.load_shader(
+            &desc.stage,
+            desc.layout,
+            naga::ShaderStage::Compute,
+            None,
+            desc.cache,
+        )?;
 
         let cache_key = desc.cache.map(|_| {
             let mut key = super::pipeline_cache::Key::new(b"compute");
@@ -2335,7 +2348,9 @@ impl crate::Device for super::Device {
 
     fn pipeline_cache_validation_key(&self) -> Option<[u8; 16]> {
         let driver = unsafe {
-            self.shared.adapter.CheckInterfaceSupport(&Dxgi::IDXGIDevice::IID)
+            self.shared
+                .adapter
+                .CheckInterfaceSupport(&Dxgi::IDXGIDevice::IID)
         }
         .ok()?;
         let mut key = *b"DX12PSO2\0\0\0\0\0\0\0\0";

@@ -1,7 +1,7 @@
 use alloc::{collections::BTreeMap, sync::Arc, vec::Vec};
 use parking_lot::Mutex;
 use windows::Win32::Graphics::Direct3D12::{
-    D3D12_CACHED_PIPELINE_STATE, D3D12_SHADER_BYTECODE, ID3D12PipelineState,
+    ID3D12PipelineState, D3D12_CACHED_PIPELINE_STATE, D3D12_SHADER_BYTECODE,
 };
 
 pub(super) const LIMIT: usize = 64 * 1024 * 1024;
@@ -9,9 +9,11 @@ const MAX_ENTRIES: usize = 4096;
 const MAGIC: &[u8] = b"wgpu-dx12-cache-v2";
 const ENTRY_HEADER: usize = 16;
 
-fn checksum(bytes: &[u8]) -> u64 {
+fn checksum(key: &[u8], bytes: &[u8]) -> u64 {
     use core::hash::Hasher;
     let mut hash = std::hash::DefaultHasher::new();
+    hash.write_usize(key.len());
+    hash.write(key);
     hash.write(bytes);
     hash.finish()
 }
@@ -26,7 +28,8 @@ impl Key {
     }
 
     pub(super) fn part(&mut self, bytes: &[u8]) {
-        self.0.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        self.0
+            .extend_from_slice(&(bytes.len() as u64).to_le_bytes());
         self.0.extend_from_slice(bytes);
     }
 
@@ -63,7 +66,11 @@ impl Entries {
     }
 
     fn insert(&mut self, key: Vec<u8>, blob: Arc<[u8]>) {
-        let Some(size) = key.len().checked_add(blob.len()).and_then(|n| n.checked_add(ENTRY_HEADER)) else {
+        let Some(size) = key
+            .len()
+            .checked_add(blob.len())
+            .and_then(|n| n.checked_add(ENTRY_HEADER))
+        else {
             return;
         };
         if blob.is_empty() || size > LIMIT - MAGIC.len() {
@@ -93,10 +100,14 @@ impl Entries {
             let key_len = u32::from_le_bytes(data.get(..4)?.try_into().ok()?) as usize;
             let blob_len = u32::from_le_bytes(data.get(4..8)?.try_into().ok()?) as usize;
             let expected = u64::from_le_bytes(data.get(8..16)?.try_into().ok()?);
-            data = data.get(ENTRY_HEADER)?;
+            data = data.get(ENTRY_HEADER..)?;
             let (key, rest) = data.split_at_checked(key_len)?;
             let (blob, rest) = rest.split_at_checked(blob_len)?;
-            if key.is_empty() || blob.is_empty() || entries.map.contains_key(key) || checksum(blob) != expected {
+            if key.is_empty()
+                || blob.is_empty()
+                || entries.map.contains_key(key)
+                || checksum(key, blob) != expected
+            {
                 return None;
             }
             entries.insert(key.to_vec(), Arc::from(blob));
@@ -111,7 +122,9 @@ pub(super) struct Cache(Mutex<Entries>);
 
 impl Cache {
     pub(super) fn new(data: Option<&[u8]>) -> Self {
-        Self(Mutex::new(data.and_then(Entries::parse).unwrap_or_default()))
+        Self(Mutex::new(
+            data.and_then(Entries::parse).unwrap_or_default(),
+        ))
     }
 
     pub(super) fn get(&self, key: &[u8]) -> Option<Arc<[u8]>> {
@@ -129,7 +142,7 @@ impl Cache {
         for (key, blob) in &entries.map {
             data.extend_from_slice(&(key.len() as u32).to_le_bytes());
             data.extend_from_slice(&(blob.len() as u32).to_le_bytes());
-            data.extend_from_slice(&checksum(blob).to_le_bytes());
+            data.extend_from_slice(&checksum(key, blob).to_le_bytes());
             data.extend_from_slice(key);
             data.extend_from_slice(blob);
         }
@@ -160,7 +173,8 @@ pub(super) fn create_pso(
     if let Ok(blob) = unsafe { pipeline.GetCachedBlob() } {
         let len = unsafe { blob.GetBufferSize() };
         if len > 0 && len <= LIMIT {
-            let bytes = unsafe { core::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), len) };
+            let bytes =
+                unsafe { core::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), len) };
             cache.0.lock().insert(key, Arc::from(bytes));
         }
     }
@@ -174,8 +188,14 @@ mod tests {
     #[test]
     fn round_trip() {
         let cache = Cache::new(None);
-        cache.0.lock().insert(b"shader A".to_vec(), Arc::from(&b"blob A"[..]));
-        cache.0.lock().insert(b"shader B".to_vec(), Arc::from(&b"blob B"[..]));
+        cache
+            .0
+            .lock()
+            .insert(b"shader A".to_vec(), Arc::from(&b"blob A"[..]));
+        cache
+            .0
+            .lock()
+            .insert(b"shader B".to_vec(), Arc::from(&b"blob B"[..]));
         let restored = Cache::new(Some(&cache.data()));
         assert_eq!(&*restored.0.lock().map[b"shader A".as_slice()], b"blob A");
         assert_eq!(restored.data(), cache.data());
@@ -184,9 +204,16 @@ mod tests {
     #[test]
     fn rejects_truncated_data() {
         let cache = Cache::new(None);
-        cache.0.lock().insert(b"key".to_vec(), Arc::from(&b"blob"[..]));
+        cache
+            .0
+            .lock()
+            .insert(b"key".to_vec(), Arc::from(&b"blob"[..]));
         let data = cache.data();
-        assert!(Cache::new(Some(&data[..data.len() - 1])).0.lock().map.is_empty());
+        assert!(Cache::new(Some(&data[..data.len() - 1]))
+            .0
+            .lock()
+            .map
+            .is_empty());
     }
 
     #[test]
