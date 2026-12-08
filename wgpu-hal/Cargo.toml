@@ -129,6 +129,7 @@ gles = [
     "windows-result/std",                   # Need to enable this for the `Error` impl on `windows_result::Error` to work.
     "windows/Win32_Graphics_Gdi",
     "windows/Win32_Graphics_OpenGL",
+    "windows/Win32_System_Com",
     "windows/Win32_System_LibraryLoader",
     "windows/Win32_UI_WindowsAndMessaging",
 ]

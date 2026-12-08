@@ -765,6 +765,7 @@ pub struct Device {
     mem_allocator: Allocator,
     compiler_container: Arc<shader_compilation::CompilerContainer>,
     shader_cache: Mutex<ShaderCache>,
+    compiler_cache_identity: std::sync::OnceLock<Option<Vec<u8>>>,
     counters: Arc<wgt::HalCounters>,
 }
 

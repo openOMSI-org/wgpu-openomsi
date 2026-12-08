@@ -4,9 +4,17 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_CACHED_PIPELINE_STATE, D3D12_SHADER_BYTECODE, ID3D12PipelineState,
 };
 
-const LIMIT: usize = 64 * 1024 * 1024;
+pub(super) const LIMIT: usize = 64 * 1024 * 1024;
 const MAX_ENTRIES: usize = 4096;
-const MAGIC: &[u8] = b"wgpu-dx12-pso-v1";
+const MAGIC: &[u8] = b"wgpu-dx12-cache-v2";
+const ENTRY_HEADER: usize = 16;
+
+fn checksum(bytes: &[u8]) -> u64 {
+    use core::hash::Hasher;
+    let mut hash = std::hash::DefaultHasher::new();
+    hash.write(bytes);
+    hash.finish()
+}
 
 pub(super) struct Key(Vec<u8>);
 
@@ -50,12 +58,12 @@ struct Entries {
 impl Entries {
     fn remove(&mut self, key: &[u8]) {
         if let Some((key, blob)) = self.map.remove_entry(key) {
-            self.bytes -= key.len() + blob.len() + 8;
+            self.bytes -= key.len() + blob.len() + ENTRY_HEADER;
         }
     }
 
     fn insert(&mut self, key: Vec<u8>, blob: Arc<[u8]>) {
-        let Some(size) = key.len().checked_add(blob.len()).and_then(|n| n.checked_add(8)) else {
+        let Some(size) = key.len().checked_add(blob.len()).and_then(|n| n.checked_add(ENTRY_HEADER)) else {
             return;
         };
         if blob.is_empty() || size > LIMIT - MAGIC.len() {
@@ -66,7 +74,7 @@ impl Entries {
             let Some((key, blob)) = self.map.pop_first() else {
                 return;
             };
-            self.bytes -= key.len() + blob.len() + 8;
+            self.bytes -= key.len() + blob.len() + ENTRY_HEADER;
         }
         self.bytes += size;
         self.map.insert(key, blob);
@@ -84,10 +92,11 @@ impl Entries {
             }
             let key_len = u32::from_le_bytes(data.get(..4)?.try_into().ok()?) as usize;
             let blob_len = u32::from_le_bytes(data.get(4..8)?.try_into().ok()?) as usize;
-            data = data.get(8..)?;
+            let expected = u64::from_le_bytes(data.get(8..16)?.try_into().ok()?);
+            data = data.get(ENTRY_HEADER)?;
             let (key, rest) = data.split_at_checked(key_len)?;
             let (blob, rest) = rest.split_at_checked(blob_len)?;
-            if key.is_empty() || blob.is_empty() || entries.map.contains_key(key) {
+            if key.is_empty() || blob.is_empty() || entries.map.contains_key(key) || checksum(blob) != expected {
                 return None;
             }
             entries.insert(key.to_vec(), Arc::from(blob));
@@ -105,6 +114,14 @@ impl Cache {
         Self(Mutex::new(data.and_then(Entries::parse).unwrap_or_default()))
     }
 
+    pub(super) fn get(&self, key: &[u8]) -> Option<Arc<[u8]>> {
+        self.0.lock().map.get(key).cloned()
+    }
+
+    pub(super) fn insert(&self, key: Vec<u8>, blob: Arc<[u8]>) {
+        self.0.lock().insert(key, blob);
+    }
+
     pub(super) fn data(&self) -> Vec<u8> {
         let entries = self.0.lock();
         let mut data = Vec::with_capacity(MAGIC.len() + entries.bytes);
@@ -112,6 +129,7 @@ impl Cache {
         for (key, blob) in &entries.map {
             data.extend_from_slice(&(key.len() as u32).to_le_bytes());
             data.extend_from_slice(&(blob.len() as u32).to_le_bytes());
+            data.extend_from_slice(&checksum(blob).to_le_bytes());
             data.extend_from_slice(key);
             data.extend_from_slice(blob);
         }
@@ -169,6 +187,15 @@ mod tests {
         cache.0.lock().insert(b"key".to_vec(), Arc::from(&b"blob"[..]));
         let data = cache.data();
         assert!(Cache::new(Some(&data[..data.len() - 1])).0.lock().map.is_empty());
+    }
+
+    #[test]
+    fn rejects_corrupted_blob() {
+        let cache = Cache::new(None);
+        cache.insert(b"key".to_vec(), Arc::from(&b"blob"[..]));
+        let mut data = cache.data();
+        *data.last_mut().unwrap() ^= 1;
+        assert!(Cache::new(Some(&data)).get(b"key").is_none());
     }
 
     #[test]

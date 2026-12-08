@@ -104,6 +104,21 @@ impl CompilerContainer {
         }
     }
 
+    pub(super) fn cache_identity(&self) -> Option<Vec<u8>> {
+        match self {
+            Self::Fxc(compiler) => module_identity(compiler.fxc.d3dcompile_fn as *const ()),
+            Self::DynamicDxc(compiler) => {
+                let symbol = unsafe {
+                    compiler._dxc.lib.get::<unsafe extern "system" fn()>(c"DxcCreateInstance".to_bytes())
+                }.ok()?;
+                let mut identity = module_identity(*symbol as *const ())?;
+                identity.extend_from_slice(&dxc_identity(&compiler.compiler)?);
+                Some(identity)
+            }
+            Self::StaticDxc(compiler) => dxc_identity(&compiler.compiler),
+        }
+    }
+
     pub(super) fn compile(
         &self,
         device: &super::Device,
@@ -135,6 +150,76 @@ impl CompilerContainer {
             ),
         }
     }
+}
+
+fn module_identity(address: *const ()) -> Option<Vec<u8>> {
+    use core::hash::Hasher;
+    use std::{ffi::OsString, io::Read as _, os::windows::ffi::OsStringExt};
+    use windows::Win32::{
+        Foundation::HMODULE,
+        System::LibraryLoader::{
+            GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        },
+    };
+
+    let mut module = HMODULE::default();
+    unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            PCWSTR(address.cast()),
+            &mut module,
+        )
+    }
+    .ok()?;
+    let mut path = vec![0u16; 32768];
+    let len = unsafe { GetModuleFileNameW(Some(module), &mut path) } as usize;
+    if len == 0 || len >= path.len() {
+        return None;
+    }
+    let path = OsString::from_wide(&path[..len]);
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hash = std::hash::DefaultHasher::new();
+    let mut second = std::hash::DefaultHasher::new();
+    hash.write(b"wgpu dx12 compiler v1");
+    second.write(b"wgpu dx12 compiler v1 alternate");
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let len = file.read(&mut buffer).ok()?;
+        if len == 0 {
+            break;
+        }
+        hash.write(&buffer[..len]);
+        second.write(&buffer[..len]);
+    }
+    let mut identity = b"dynamic compiler".to_vec();
+    identity.extend_from_slice(&hash.finish().to_le_bytes());
+    identity.extend_from_slice(&second.finish().to_le_bytes());
+    Some(identity)
+}
+
+fn dxc_identity(compiler: &Dxc::IDxcCompiler3) -> Option<Vec<u8>> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+
+    let version = compiler.cast::<Dxc::IDxcVersionInfo2>().ok()?;
+    let (mut major, mut minor, mut count) = (0, 0, 0);
+    unsafe { version.GetVersion(&mut major, &mut minor) }.ok()?;
+    let flags = unsafe { version.GetFlags() }.ok()?;
+    let mut commit = core::ptr::null_mut();
+    unsafe { version.GetCommitInfo(&mut count, &mut commit) }.ok()?;
+    if commit.is_null() {
+        return None;
+    }
+    let mut identity = b"dxc compiler".to_vec();
+    identity.extend_from_slice(&major.to_le_bytes());
+    identity.extend_from_slice(&minor.to_le_bytes());
+    identity.extend_from_slice(&flags.to_le_bytes());
+    identity.extend_from_slice(&count.to_le_bytes());
+    let commit_bytes = unsafe { CStr::from_ptr(commit) }.to_bytes();
+    let valid = !commit_bytes.is_empty() && commit_bytes.iter().all(u8::is_ascii_hexdigit);
+    identity.extend_from_slice(commit_bytes);
+    unsafe { CoTaskMemFree(Some(commit.cast())) };
+    valid.then_some(identity)
 }
 
 type D3DCompileFn = unsafe extern "system" fn(

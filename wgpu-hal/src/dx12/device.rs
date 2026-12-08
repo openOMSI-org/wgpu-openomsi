@@ -227,6 +227,7 @@ impl super::Device {
             mem_allocator,
             compiler_container,
             shader_cache: Default::default(),
+            compiler_cache_identity: Default::default(),
             counters: Default::default(),
         })
     }
@@ -284,6 +285,7 @@ impl super::Device {
         layout: &super::PipelineLayout,
         naga_stage: naga::ShaderStage,
         fragment_stage: Option<&crate::ProgrammableStage<super::ShaderModule>>,
+        cache: Option<&super::PipelineCache>,
     ) -> Result<super::CompiledShader, crate::PipelineError> {
         let stage_bit = auxil::map_naga_stage(naga_stage);
 
@@ -407,14 +409,52 @@ impl super::Device {
 
         let full_stage = format!("{}_{}", naga_stage.to_hlsl_str(), key.shader_model.to_str());
 
-        let compiled_shader = self.compiler_container.compile(
-            self,
-            &key.source,
-            source_name,
-            &key.entry_point,
-            stage_bit,
-            &full_stage,
-        )?;
+        let persistent_key = cache.and_then(|_| {
+            let identity = self
+                .compiler_cache_identity
+                .get_or_init(|| self.compiler_container.cache_identity())
+                .as_ref()?;
+            let mut disk_key = super::pipeline_cache::Key::new(b"shader");
+            disk_key.part(identity);
+            disk_key.part(&[
+                u8::from(self.shared.private_caps.instance_flags.contains(wgt::InstanceFlags::DEBUG)),
+                u8::from(self.shared.private_caps.workarounds.avoid_shader_debug_info),
+                u8::from(self.features.contains(wgt::Features::SHADER_F16)),
+            ]);
+            disk_key.part(full_stage.as_bytes());
+            disk_key.part(key.entry_point.as_bytes());
+            disk_key.part(source_name.map_or(&[], |name| name.to_bytes()));
+            disk_key.part(key.source.as_bytes());
+            Some(disk_key.finish())
+        });
+        let persistent_hit = persistent_key
+            .as_ref()
+            .and_then(|key| cache?.0.get(key));
+        let compiled_shader = if let Some(bytes) = persistent_hit {
+            super::CompiledShader::Precompiled(bytes.to_vec())
+        } else {
+            let compiled = self.compiler_container.compile(
+                self,
+                &key.source,
+                source_name,
+                &key.entry_point,
+                stage_bit,
+                &full_stage,
+            )?;
+            if let (Some(cache), Some(key)) = (cache, persistent_key) {
+                let native = compiled.create_native_shader();
+                if native.BytecodeLength != 0 && native.BytecodeLength <= super::pipeline_cache::LIMIT {
+                    let bytes = unsafe {
+                        core::slice::from_raw_parts(
+                            native.pShaderBytecode.cast::<u8>(),
+                            native.BytecodeLength,
+                        )
+                    };
+                    cache.0.insert(key, Arc::from(bytes));
+                }
+            }
+            compiled
+        };
 
         {
             let mut shader_cache = self.shader_cache.lock();
@@ -1935,7 +1975,7 @@ impl crate::Device for super::Device {
         let blob_fs = match desc.fragment_stage {
             Some(ref stage) => {
                 shader_stages |= wgt::ShaderStages::FRAGMENT;
-                Some(self.load_shader(stage, desc.layout, naga::ShaderStage::Fragment, None)?)
+                Some(self.load_shader(stage, desc.layout, naga::ShaderStage::Fragment, None, desc.cache)?)
             }
             None => None,
         };
@@ -2048,6 +2088,7 @@ impl crate::Device for super::Device {
                     desc.layout,
                     naga::ShaderStage::Vertex,
                     desc.fragment_stage.as_ref(),
+                    desc.cache,
                 )?);
 
                 for (i, (stride, vbuf)) in vertex_strides.iter_mut().zip(vertex_buffers).enumerate()
@@ -2110,6 +2151,7 @@ impl crate::Device for super::Device {
                         desc.layout,
                         naga::ShaderStage::Task,
                         desc.fragment_stage.as_ref(),
+                        desc.cache,
                     )?)
                 } else {
                     None
@@ -2125,6 +2167,7 @@ impl crate::Device for super::Device {
                     desc.layout,
                     naga::ShaderStage::Mesh,
                     desc.fragment_stage.as_ref(),
+                    desc.cache,
                 )?);
                 stream_desc.task_shader = task_shader;
                 stream_desc.mesh_shader = blob_ms.as_ref().unwrap().create_native_shader();
@@ -2232,7 +2275,7 @@ impl crate::Device for super::Device {
         >,
     ) -> Result<super::ComputePipeline, crate::PipelineError> {
         let blob_cs =
-            self.load_shader(&desc.stage, desc.layout, naga::ShaderStage::Compute, None)?;
+            self.load_shader(&desc.stage, desc.layout, naga::ShaderStage::Compute, None, desc.cache)?;
 
         let cache_key = desc.cache.map(|_| {
             let mut key = super::pipeline_cache::Key::new(b"compute");
@@ -2295,7 +2338,7 @@ impl crate::Device for super::Device {
             self.shared.adapter.CheckInterfaceSupport(&Dxgi::IDXGIDevice::IID)
         }
         .ok()?;
-        let mut key = *b"DX12PSO1\0\0\0\0\0\0\0\0";
+        let mut key = *b"DX12PSO2\0\0\0\0\0\0\0\0";
         key[8..].copy_from_slice(&driver.to_le_bytes());
         Some(key)
     }
