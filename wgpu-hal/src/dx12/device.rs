@@ -1489,6 +1489,11 @@ impl crate::Device for super::Device {
         self.counters.pipeline_layouts.add(1);
 
         Ok(super::PipelineLayout {
+            cache_signature: if self.features.contains(wgt::Features::PIPELINE_CACHE) {
+                unsafe { blob.as_slice() }.to_vec()
+            } else {
+                Vec::new()
+            },
             shared: super::PipelineLayoutShared {
                 signature: Some(raw),
                 total_root_elements: parameters.len() as super::RootIndex,
@@ -2125,26 +2130,80 @@ impl crate::Device for super::Device {
                 stream_desc.mesh_shader = blob_ms.as_ref().unwrap().create_native_shader();
             }
         };
-        let raw: Direct3D12::ID3D12PipelineState =
-            // If stream descriptors are available, use them as they are more flexible.
-            if let Ok(device) = self.raw.cast::<Direct3D12::ID3D12Device2>() {
-                // Prefer stream descs where possible
+        let stream_device = self.raw.cast::<Direct3D12::ID3D12Device2>().ok();
+        let cache_key = desc.cache.map(|_| {
+            let mut key = super::pipeline_cache::Key::new(b"render");
+            key.part(&desc.layout.cache_signature);
+            for shader in [
+                stream_desc.vertex_shader,
+                stream_desc.pixel_shader,
+                stream_desc.task_shader,
+                stream_desc.mesh_shader,
+            ] {
+                unsafe { key.shader(shader) };
+            }
+            key.part(
+                format!(
+                    "{:?}",
+                    (
+                        stream_desc.blend_state,
+                        stream_desc.sample_mask,
+                        stream_desc.rasterizer_state,
+                        stream_desc.depth_stencil_state,
+                        stream_desc.primitive_topology_type,
+                        stream_desc.rtv_formats,
+                        stream_desc.dsv_format,
+                        stream_desc.sample_desc,
+                        stream_desc.flags,
+                        stream_desc.index_buffer_strip_cut_value,
+                        stream_device.is_some(),
+                        desc.multiview_mask,
+                    )
+                )
+                .as_bytes(),
+            );
+            key.part(&bias.clamp.to_bits().to_le_bytes());
+            key.part(&bias.slope_scale.to_bits().to_le_bytes());
+            for input in &input_element_descs {
+                key.part(
+                    format!(
+                        "{:?}",
+                        (
+                            input.SemanticIndex,
+                            input.Format,
+                            input.InputSlot,
+                            input.AlignedByteOffset,
+                            input.InputSlotClass,
+                            input.InstanceDataStepRate,
+                        )
+                    )
+                    .as_bytes(),
+                );
+            }
+            key.finish()
+        });
+
+        let create = |cached_pso| {
+            stream_desc.cached_pso = cached_pso;
+            if let Some(device) = &stream_device {
                 let mut stream = stream_desc.to_stream();
                 unsafe {
                     profiling::scope!("ID3D12Device2::CreatePipelineState");
-                    stream.create_pipeline_state(&device).map_err(|err| {
-                        crate::PipelineError::Linkage(shader_stages, err.to_string())
-                    })?
+                    stream.create_pipeline_state(device)
                 }
             } else {
                 unsafe {
-                    // Safety: `stream_desc` entirely outlives the `desc`.
                     let desc = stream_desc.to_graphics_pipeline_descriptor();
-                    self.raw.CreateGraphicsPipelineState(&desc).map_err(|err| {
-                        crate::PipelineError::Linkage(shader_stages, err.to_string())
-                    })?
+                    self.raw.CreateGraphicsPipelineState(&desc)
                 }
-            };
+            }
+        };
+        let raw = super::pipeline_cache::create_pso(
+            desc.cache.map(|cache| &cache.0),
+            cache_key,
+            create,
+        )
+        .map_err(|err| crate::PipelineError::Linkage(shader_stages, err.to_string()))?;
 
         if let Some(label) = desc.label {
             raw.set_name(label)?;
@@ -2175,22 +2234,32 @@ impl crate::Device for super::Device {
         let blob_cs =
             self.load_shader(&desc.stage, desc.layout, naga::ShaderStage::Compute, None)?;
 
-        let pair = {
-            profiling::scope!("ID3D12Device::CreateComputePipelineState");
-            unsafe {
-                self.raw.CreateComputePipelineState(
-                    &Direct3D12::D3D12_COMPUTE_PIPELINE_STATE_DESC {
-                        pRootSignature: borrow_optional_interface_temporarily(
-                            &desc.layout.shared.signature,
-                        ),
-                        CS: blob_cs.create_native_shader(),
-                        NodeMask: 0,
-                        CachedPSO: Direct3D12::D3D12_CACHED_PIPELINE_STATE::default(),
-                        Flags: Direct3D12::D3D12_PIPELINE_STATE_FLAG_NONE,
-                    },
-                )
-            }
-        };
+        let cache_key = desc.cache.map(|_| {
+            let mut key = super::pipeline_cache::Key::new(b"compute");
+            key.part(&desc.layout.cache_signature);
+            unsafe { key.shader(blob_cs.create_native_shader()) };
+            key.finish()
+        });
+        let pair = super::pipeline_cache::create_pso(
+            desc.cache.map(|cache| &cache.0),
+            cache_key,
+            |cached_pso| {
+                profiling::scope!("ID3D12Device::CreateComputePipelineState");
+                unsafe {
+                    self.raw.CreateComputePipelineState(
+                        &Direct3D12::D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                            pRootSignature: borrow_optional_interface_temporarily(
+                                &desc.layout.shared.signature,
+                            ),
+                            CS: blob_cs.create_native_shader(),
+                            NodeMask: 0,
+                            CachedPSO: cached_pso,
+                            Flags: Direct3D12::D3D12_PIPELINE_STATE_FLAG_NONE,
+                        },
+                    )
+                }
+            },
+        );
 
         let raw: Direct3D12::ID3D12PipelineState = pair.map_err(|err| {
             crate::PipelineError::Linkage(wgt::ShaderStages::COMPUTE, err.to_string())
@@ -2214,11 +2283,28 @@ impl crate::Device for super::Device {
 
     unsafe fn create_pipeline_cache(
         &self,
-        _desc: &crate::PipelineCacheDescriptor<'_>,
+        desc: &crate::PipelineCacheDescriptor<'_>,
     ) -> Result<super::PipelineCache, crate::PipelineCacheError> {
-        Ok(super::PipelineCache)
+        Ok(super::PipelineCache(super::pipeline_cache::Cache::new(
+            desc.data,
+        )))
     }
+
+    fn pipeline_cache_validation_key(&self) -> Option<[u8; 16]> {
+        let driver = unsafe {
+            self.shared.adapter.CheckInterfaceSupport(&Dxgi::IDXGIDevice::IID)
+        }
+        .ok()?;
+        let mut key = *b"DX12PSO1\0\0\0\0\0\0\0\0";
+        key[8..].copy_from_slice(&driver.to_le_bytes());
+        Some(key)
+    }
+
     unsafe fn destroy_pipeline_cache(&self, _: super::PipelineCache) {}
+
+    unsafe fn pipeline_cache_get_data(&self, cache: &super::PipelineCache) -> Option<Vec<u8>> {
+        Some(cache.0.data())
+    }
 
     unsafe fn create_query_set(
         &self,
