@@ -56,7 +56,7 @@ use crate::{
     track::{BindGroupStates, DeviceTracker, TrackerIndexAllocators, UsageScope, UsageScopePool},
     validation,
     weak_vec::WeakVec,
-    FastHashMap, LabelHelpers, OnceCellOrLock, SubmissionIndex,
+    FastHashMap, LabelHelpers, OnceCellOrLock,
 };
 
 use super::{
@@ -349,7 +349,7 @@ struct StagingPool {
 struct StagingPoolEntry {
     capacity: u64,
     raw: Box<dyn hal::DynBuffer>,
-    recycled_at: SubmissionIndex,
+    recycled_at: crate::SubmissionIndex,
 }
 
 impl Device {
@@ -357,7 +357,7 @@ impl Device {
     const STAGING_POOL_MAX_BUFFER: u64 = 32 * 1024 * 1024;
     const STAGING_POOL_MAX_ENTRIES: usize = 512;
     /// Submissions after which an unused pooled staging buffer is released.
-    const STAGING_POOL_MAX_AGE: SubmissionIndex = 256;
+    const STAGING_POOL_MAX_AGE: crate::SubmissionIndex = 256;
 
     fn staging_pool_supported(&self) -> bool {
         matches!(
@@ -410,7 +410,7 @@ impl Device {
     pub(crate) fn recycle_staging_buffers(
         &self,
         buffers: Vec<FlushedStagingBuffer>,
-        completed: SubmissionIndex,
+        completed: crate::SubmissionIndex,
     ) {
         let mut released = Vec::new();
         {

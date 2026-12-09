@@ -320,7 +320,7 @@ pub(crate) struct EncoderInFlight {
 ///
 /// How [`PendingWrites`] records the barriers of `write_buffer` and `write_texture`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum UploadBarriers {
+pub(crate) enum UploadBarriers {
     /// Every upload records its staging and destination barriers before its copy.
     Inline,
     /// Staging barriers are recorded once, at the front of the batch.
