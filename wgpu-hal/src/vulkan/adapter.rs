@@ -49,8 +49,6 @@ pub struct PhysicalDeviceFeatures {
     /// Features provided by `VK_KHR_timeline_semaphore`, promoted to Vulkan 1.2
     timeline_semaphore: Option<vk::PhysicalDeviceTimelineSemaphoreFeaturesKHR<'static>>,
 
-    synchronization2: Option<vk::PhysicalDeviceSynchronization2Features<'static>>,
-
     /// Features provided by `VK_EXT_image_robustness`, promoted to Vulkan 1.3
     image_robustness: Option<vk::PhysicalDeviceImageRobustnessFeaturesEXT<'static>>,
 
@@ -162,9 +160,6 @@ impl PhysicalDeviceFeatures {
             info = info.push_next(feature);
         }
         if let Some(ref mut feature) = self.timeline_semaphore {
-            info = info.push_next(feature);
-        }
-        if let Some(ref mut feature) = self.synchronization2 {
             info = info.push_next(feature);
         }
         if let Some(ref mut feature) = self.image_robustness {
@@ -384,14 +379,6 @@ impl PhysicalDeviceFeatures {
                     vk::PhysicalDeviceTimelineSemaphoreFeaturesKHR::default()
                         .timeline_semaphore(private_caps.timeline_semaphores),
                 )
-            } else {
-                None
-            },
-            synchronization2: if private_caps.synchronization2
-                && (device_api_version >= vk::API_VERSION_1_3
-                    || enabled_extensions.contains(&khr::synchronization2::NAME))
-            {
-                Some(vk::PhysicalDeviceSynchronization2Features::default().synchronization2(true))
             } else {
                 None
             },
@@ -1951,16 +1938,6 @@ impl super::InstanceShared {
                 features2 = features2.push_next(next);
             }
 
-            // Synchronization2 is core in Vulkan 1.3, optional on older devices.
-            if capabilities.device_api_version >= vk::API_VERSION_1_3
-                || capabilities.supports_extension(khr::synchronization2::NAME)
-            {
-                let next = features
-                    .synchronization2
-                    .insert(vk::PhysicalDeviceSynchronization2Features::default());
-                features2 = features2.push_next(next);
-            }
-
             // `VK_KHR_shader_atomic_int64` is promoted to 1.2, but has no
             // changes, so we can keep using the extension unconditionally.
             if capabilities.device_api_version >= vk::API_VERSION_1_2
@@ -2302,14 +2279,6 @@ impl super::Instance {
                     .timeline_semaphore
                     .is_some_and(|ext| ext.timeline_semaphore != 0),
             },
-            synchronization2: phd_features
-                .synchronization2
-                .is_some_and(|feature| feature.synchronization2 == vk::TRUE)
-                && ((self.shared.instance_api_version >= vk::API_VERSION_1_3
-                    && phd_capabilities.device_api_version >= vk::API_VERSION_1_3)
-                    || (self.shared.instance_api_version >= vk::API_VERSION_1_1
-                        && phd_capabilities.device_api_version >= vk::API_VERSION_1_1
-                        && phd_capabilities.supports_extension(khr::synchronization2::NAME))),
             texture_d24: supports_format(
                 &self.shared.raw,
                 phd,
@@ -2424,7 +2393,7 @@ impl super::Adapter {
     }
 
     pub fn required_device_extensions(&self, features: wgt::Features) -> Vec<&'static CStr> {
-        let (mut supported_extensions, unsupported_extensions) = self
+        let (supported_extensions, unsupported_extensions) = self
             .phd_capabilities
             .get_required_extensions(features)
             .iter()
@@ -2436,12 +2405,6 @@ impl super::Adapter {
             log::debug!("Missing extensions: {unsupported_extensions:?}");
         }
 
-        if self.private_caps.synchronization2
-            && (self.instance.instance_api_version < vk::API_VERSION_1_3
-                || self.phd_capabilities.device_api_version < vk::API_VERSION_1_3)
-        {
-            supported_extensions.push(khr::synchronization2::NAME);
-        }
         log::debug!("Supported extensions: {supported_extensions:?}");
         supported_extensions
     }
@@ -2535,19 +2498,6 @@ impl super::Adapter {
                 khr::timeline_semaphore::Device::new(&self.instance.raw, &raw_device),
             ))
         } else if self.phd_capabilities.device_api_version >= vk::API_VERSION_1_2 {
-            Some(super::ExtensionFn::Promoted)
-        } else {
-            None
-        };
-        let synchronization2_fn = if !self.private_caps.synchronization2 {
-            None
-        } else if enabled_extensions.contains(&khr::synchronization2::NAME) {
-            Some(super::ExtensionFn::Extension(
-                khr::synchronization2::Device::new(&self.instance.raw, &raw_device),
-            ))
-        } else if self.instance.instance_api_version >= vk::API_VERSION_1_3
-            && self.phd_capabilities.device_api_version >= vk::API_VERSION_1_3
-        {
             Some(super::ExtensionFn::Promoted)
         } else {
             None
@@ -2817,7 +2767,6 @@ impl super::Adapter {
                 debug_utils: debug_utils_fn,
                 draw_indirect_count: indirect_count_fn,
                 timeline_semaphore: timeline_semaphore_fn,
-                synchronization2: synchronization2_fn,
                 ray_tracing: ray_tracing_fns,
                 mesh_shading: mesh_shading_fns,
             },

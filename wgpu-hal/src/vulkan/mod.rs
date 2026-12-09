@@ -301,7 +301,6 @@ struct DeviceExtensionFunctions {
     debug_utils: Option<ext::debug_utils::Device>,
     draw_indirect_count: Option<khr::draw_indirect_count::Device>,
     timeline_semaphore: Option<ExtensionFn<khr::timeline_semaphore::Device>>,
-    synchronization2: Option<ExtensionFn<khr::synchronization2::Device>>,
     ray_tracing: Option<RayTracingDeviceExtensionFunctions>,
     mesh_shading: Option<ext::mesh_shader::Device>,
 }
@@ -317,7 +316,6 @@ struct RayTracingDeviceExtensionFunctions {
 struct PrivateCapabilities {
     image_view_usage: bool,
     timeline_semaphores: bool,
-    synchronization2: bool,
     texture_d24: bool,
     texture_d24_s8: bool,
     texture_s8: bool,
@@ -843,8 +841,6 @@ struct Temp {
     marker: Vec<u8>,
     buffer_barriers: Vec<vk::BufferMemoryBarrier<'static>>,
     image_barriers: Vec<vk::ImageMemoryBarrier<'static>>,
-    buffer_barriers2: Vec<vk::BufferMemoryBarrier2<'static>>,
-    image_barriers2: Vec<vk::ImageMemoryBarrier2<'static>>,
 }
 
 impl Temp {
@@ -852,8 +848,6 @@ impl Temp {
         self.marker.clear();
         self.buffer_barriers.clear();
         self.image_barriers.clear();
-        self.buffer_barriers2.clear();
-        self.image_barriers2.clear();
     }
 
     fn make_c_str(&mut self, name: &str) -> &CStr {
