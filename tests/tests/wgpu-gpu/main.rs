@@ -75,6 +75,7 @@ mod transfer;
 mod transient;
 mod transient_memory;
 mod transition_resources;
+mod upload_barriers;
 mod vertex_formats;
 mod vertex_indices;
 mod vertex_state;
@@ -155,6 +156,7 @@ fn all_tests() -> Vec<wgpu_test::GpuTestInitializer> {
     transient::all_tests(&mut tests);
     transient_memory::all_tests(&mut tests);
     transition_resources::all_tests(&mut tests);
+    upload_barriers::all_tests(&mut tests);
     vertex_formats::all_tests(&mut tests);
     vertex_indices::all_tests(&mut tests);
     vertex_state::all_tests(&mut tests);
