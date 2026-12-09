@@ -310,27 +310,31 @@ impl LifetimeTracker {
             .unwrap_or(self.active.len());
 
         let mut work_done_closures: SmallVec<_> = self.work_done_closures.drain(..).collect();
+        let mut staging_buffers = Vec::new();
         for a in self.active.drain(..done_count) {
             self.ready_to_map.extend(a.mapped);
             self.ready_to_compact.extend(a.compact_read_back);
             for mut encoder in a.encoders {
-                let staging_buffers: Vec<_> = encoder
-                    .temp_resources
-                    .extract_if(.., |resource| {
-                        matches!(resource, TempResource::StagingBuffer(_))
-                    })
-                    .collect();
+                staging_buffers.extend(
+                    encoder
+                        .temp_resources
+                        .extract_if(.., |resource| {
+                            matches!(resource, TempResource::StagingBuffer(_))
+                        })
+                        .map(|resource| match resource {
+                            TempResource::StagingBuffer(buffer) => buffer,
+                            _ => unreachable!(),
+                        }),
+                );
                 // This involves actually decrementing the ref count of all command buffer
                 // resources, so can be _very_ expensive.
                 profiling::scope!("drop command buffer trackers");
                 drop(encoder);
-                for resource in staging_buffers {
-                    if let TempResource::StagingBuffer(buffer) = resource {
-                        buffer.recycle_after_completion();
-                    }
-                }
             }
             work_done_closures.extend(a.work_done_closures);
+        }
+        if let Some(device) = staging_buffers.first().map(|b| b.device().clone()) {
+            device.recycle_staging_buffers(staging_buffers, last_done);
         }
         work_done_closures
     }

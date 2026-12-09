@@ -46,8 +46,8 @@ use crate::{
     pool::ResourcePool,
     present,
     resource::{
-        self, Buffer, ExternalTexture, Fallible, Labeled, ParentDevice, QuerySet,
-        RawResourceAccess, Sampler, StagingBuffer, Texture, TextureView,
+        self, Buffer, ExternalTexture, Fallible, FlushedStagingBuffer, Labeled, ParentDevice,
+        QuerySet, RawResourceAccess, Sampler, StagingBuffer, Texture, TextureView,
         TextureViewNotRenderableReason, Tlas, TrackingData,
     },
     resource_log,
@@ -215,7 +215,7 @@ pub struct Device {
     label: String,
 
     pub(crate) command_allocator: command::CommandAllocator,
-    staging_pool: Mutex<Vec<(wgt::BufferSize, Box<dyn hal::DynBuffer>)>>,
+    staging_pool: Mutex<StagingPool>,
 
     pub(crate) command_indices: RwLock<CommandIndices>,
 
@@ -337,10 +337,27 @@ impl Drop for Device {
     }
 }
 
+/// Staging buffers whose uploads have completed, kept for later uploads.
+///
+/// Entries are in the order they were recycled, oldest first.
+#[derive(Default)]
+struct StagingPool {
+    entries: Vec<StagingPoolEntry>,
+    bytes: u64,
+}
+
+struct StagingPoolEntry {
+    capacity: u64,
+    raw: Box<dyn hal::DynBuffer>,
+    recycled_at: crate::SubmissionIndex,
+}
+
 impl Device {
-    const STAGING_POOL_MAX_BYTES: u64 = 4 * 1024 * 1024;
-    const STAGING_POOL_MAX_BUFFER: u64 = 256 * 1024;
-    const STAGING_POOL_MAX_ENTRIES: usize = 32;
+    const STAGING_POOL_MAX_BYTES: u64 = 64 * 1024 * 1024;
+    const STAGING_POOL_MAX_BUFFER: u64 = 32 * 1024 * 1024;
+    const STAGING_POOL_MAX_ENTRIES: usize = 512;
+    /// Submissions after which an unused pooled staging buffer is released.
+    const STAGING_POOL_MAX_AGE: crate::SubmissionIndex = 256;
 
     fn staging_pool_supported(&self) -> bool {
         matches!(
@@ -349,47 +366,100 @@ impl Device {
         )
     }
 
-    pub(crate) fn take_staging_buffer(
-        &self,
-        size: wgt::BufferSize,
-    ) -> Option<Box<dyn hal::DynBuffer>> {
-        if !self.staging_pool_supported() || size.get() > Self::STAGING_POOL_MAX_BUFFER {
+    /// The size of the staging buffer allocated for an upload of `size` bytes.
+    ///
+    /// Pooled sizes are rounded up to a few classes per power of two, so that
+    /// uploads of similar sizes can share buffers.
+    pub(crate) fn staging_capacity(&self, size: wgt::BufferSize) -> u64 {
+        let size = size.get();
+        if !self.staging_pool_supported() || size > Self::STAGING_POOL_MAX_BUFFER {
+            return size;
+        }
+        const MIN: u64 = 256;
+        const POWER_OF_TWO_UP_TO: u64 = 64 * 1024;
+        if size <= MIN {
+            return MIN;
+        }
+        let power = size.next_power_of_two();
+        if power <= POWER_OF_TWO_UP_TO {
+            return power;
+        }
+        let step = power / 8;
+        size.div_ceil(step) * step
+    }
+
+    pub(crate) fn take_staging_buffer(&self, capacity: u64) -> Option<Box<dyn hal::DynBuffer>> {
+        if !self.staging_pool_supported() || capacity > Self::STAGING_POOL_MAX_BUFFER {
             return None;
         }
         let mut pool = self.staging_pool.lock();
         if !self.is_valid() {
             return None;
         }
-        let index = pool.iter().position(|(capacity, _)| *capacity == size)?;
-        Some(pool.swap_remove(index).1)
+        let index = pool
+            .entries
+            .iter()
+            .rposition(|entry| entry.capacity == capacity)?;
+        let entry = pool.entries.remove(index);
+        pool.bytes -= entry.capacity;
+        Some(entry.raw)
     }
 
-    /// Only called for a staging buffer whose submission has completed.
-    pub(crate) fn recycle_staging_buffer(
+    /// Takes the staging buffers of submissions up to `completed`, which have
+    /// all completed.
+    pub(crate) fn recycle_staging_buffers(
         &self,
-        size: wgt::BufferSize,
-        raw: Box<dyn hal::DynBuffer>,
+        buffers: Vec<FlushedStagingBuffer>,
+        completed: crate::SubmissionIndex,
     ) {
-        if self.staging_pool_supported() && size.get() <= Self::STAGING_POOL_MAX_BUFFER {
+        let mut released = Vec::new();
+        {
             let mut pool = self.staging_pool.lock();
-            let reserved: u64 = pool.iter().map(|(size, _)| size.get()).sum();
-            if self.is_valid()
-                && pool.len() < Self::STAGING_POOL_MAX_ENTRIES
-                && reserved + size.get() <= Self::STAGING_POOL_MAX_BYTES
-            {
-                pool.push((size, raw));
-                return;
+            let oldest_kept = completed.saturating_sub(Self::STAGING_POOL_MAX_AGE);
+            let expired = pool
+                .entries
+                .iter()
+                .take_while(|entry| entry.recycled_at < oldest_kept)
+                .count();
+            for entry in pool.entries.drain(..expired).collect::<Vec<_>>() {
+                pool.bytes -= entry.capacity;
+                released.push(entry.raw);
+            }
+
+            let keep = self.staging_pool_supported() && self.is_valid();
+            for buffer in buffers {
+                let (capacity, raw) = buffer.into_capacity_and_raw();
+                if keep
+                    && capacity <= Self::STAGING_POOL_MAX_BUFFER
+                    && pool.entries.len() < Self::STAGING_POOL_MAX_ENTRIES
+                    && pool.bytes + capacity <= Self::STAGING_POOL_MAX_BYTES
+                {
+                    pool.bytes += capacity;
+                    pool.entries.push(StagingPoolEntry {
+                        capacity,
+                        raw,
+                        recycled_at: completed,
+                    });
+                } else {
+                    released.push(raw);
+                }
             }
         }
-        unsafe { self.raw().destroy_buffer(raw) };
+        for raw in released {
+            unsafe { self.raw().destroy_buffer(raw) };
+        }
     }
 
     /// Destroy cached buffers outside the pool lock.
     pub(crate) fn trim_staging_pool(&self) -> bool {
-        let buffers = mem::take(&mut *self.staging_pool.lock());
-        let had_buffers = !buffers.is_empty();
-        for (_, buffer) in buffers {
-            unsafe { self.raw().destroy_buffer(buffer) };
+        let entries = {
+            let mut pool = self.staging_pool.lock();
+            pool.bytes = 0;
+            mem::take(&mut pool.entries)
+        };
+        let had_buffers = !entries.is_empty();
+        for entry in entries {
+            unsafe { self.raw().destroy_buffer(entry.raw) };
         }
         had_buffers
     }
@@ -587,7 +657,7 @@ impl Device {
             ),
             label: desc.label.to_string(),
             command_allocator,
-            staging_pool: Mutex::new(rank::DEVICE_STAGING_POOL, Vec::new()),
+            staging_pool: Mutex::new(rank::DEVICE_STAGING_POOL, StagingPool::default()),
             command_indices: RwLock::new(
                 rank::DEVICE_COMMAND_INDICES,
                 CommandIndices {

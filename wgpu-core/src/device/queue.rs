@@ -71,12 +71,13 @@ impl Queue {
             }
         };
 
-        let batch_upload_barriers = matches!(
-            device.adapter.backend(),
-            wgt::Backend::Vulkan | wgt::Backend::Dx12
-        );
+        let upload_barriers = match device.adapter.backend() {
+            wgt::Backend::Vulkan => UploadBarriers::Hoisted,
+            wgt::Backend::Dx12 => UploadBarriers::Batched,
+            _ => UploadBarriers::Inline,
+        };
         let mut pending_writes =
-            PendingWrites::new(pending_encoder, instance_flags, batch_upload_barriers);
+            PendingWrites::new(pending_encoder, instance_flags, upload_barriers);
 
         let zero_buffer = device.zero_buffer.as_ref();
         pending_writes.activate();
@@ -317,6 +318,36 @@ pub(crate) struct EncoderInFlight {
 /// When locking pending_writes be sure that tracker is not locked
 /// and try to lock trackers for the minimum timespan possible
 ///
+/// How [`PendingWrites`] records the barriers of `write_buffer` and `write_texture`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UploadBarriers {
+    /// Every upload records its staging and destination barriers before its copy.
+    Inline,
+    /// Staging barriers are recorded once, at the front of the batch.
+    Batched,
+    /// No staging barriers: `vkQueueSubmit` already makes flushed host writes
+    /// visible to the device. The barrier of a buffer's first write in the
+    /// batch is recorded at the front of the batch, with all the others.
+    Hoisted,
+}
+
+/// A destination barrier recorded at the front of the pending writes batch.
+///
+/// The raw buffer stays alive until the batch completes: the batch holds the
+/// buffer in `dst_buffers`, and if the buffer is destroyed, its raw buffer is
+/// moved, without being reallocated, into the batch's `temp_resources`.
+#[derive(Debug)]
+struct HoistedBufferBarrier {
+    buffer: NonNull<dyn hal::DynBuffer>,
+    usage: hal::StateTransition<wgt::BufferUses>,
+}
+
+// SAFETY: the raw buffer is only used while recording the batch, under the
+// pending writes lock.
+unsafe impl Send for HoistedBufferBarrier {}
+// SAFETY: see above.
+unsafe impl Sync for HoistedBufferBarrier {}
+
 /// All uses of [`StagingBuffer`]s end up here.
 #[derive(Debug)]
 pub(crate) struct PendingWrites {
@@ -332,7 +363,8 @@ pub(crate) struct PendingWrites {
 
     temp_resources: Vec<TempResource>,
     hoisted_staging_buffers: Vec<FlushedStagingBuffer>,
-    batch_upload_barriers: bool,
+    hoisted_buffer_barriers: Vec<HoistedBufferBarrier>,
+    upload_barriers: UploadBarriers,
     dst_buffers: FastHashMap<TrackerIndex, Arc<Buffer>>,
     dst_textures: FastHashMap<TrackerIndex, Arc<Texture>>,
     copied_blas_s: FastHashMap<TrackerIndex, Arc<Blas>>,
@@ -343,14 +375,15 @@ impl PendingWrites {
     pub fn new(
         command_encoder: Box<dyn hal::DynCommandEncoder>,
         instance_flags: wgt::InstanceFlags,
-        batch_upload_barriers: bool,
+        upload_barriers: UploadBarriers,
     ) -> Self {
         Self {
             command_encoder,
             is_recording: false,
             temp_resources: Vec::new(),
             hoisted_staging_buffers: Vec::new(),
-            batch_upload_barriers,
+            hoisted_buffer_barriers: Vec::new(),
+            upload_barriers,
             dst_buffers: FastHashMap::default(),
             dst_textures: FastHashMap::default(),
             copied_blas_s: FastHashMap::default(),
@@ -392,7 +425,7 @@ impl PendingWrites {
 
     // Only successful uploads whose source transitions were omitted belong here.
     fn consume_upload(&mut self, buffer: FlushedStagingBuffer, recorded: bool) {
-        if self.batch_upload_barriers && recorded {
+        if self.upload_barriers == UploadBarriers::Batched && recorded {
             self.hoisted_staging_buffers.push(buffer);
         } else {
             self.consume(buffer);
@@ -405,6 +438,7 @@ impl PendingWrites {
         device: &Arc<Device>,
         queue: &Queue,
     ) -> Result<Option<EncoderInFlight>, DeviceError> {
+        let hoisted_buffer_barriers = mem::take(&mut self.hoisted_buffer_barriers);
         if self.is_recording {
             let pending_buffers = mem::take(&mut self.dst_buffers);
             let pending_textures = mem::take(&mut self.dst_textures);
@@ -443,21 +477,33 @@ impl PendingWrites {
                     .map(TempResource::StagingBuffer),
             );
             // Keep staging ownership in the encoder even if recording fails.
-            if first_upload != encoder.temp_resources.len() {
-                let barriers = encoder.temp_resources[first_upload..]
-                    .iter()
-                    .map(|resource| {
-                        let TempResource::StagingBuffer(buffer) = resource else {
-                            unreachable!("upload batch contains a non-staging resource");
-                        };
-                        hal::BufferBarrier {
-                            buffer: buffer.raw(),
-                            usage: hal::StateTransition {
-                                from: wgt::BufferUses::MAP_WRITE,
-                                to: wgt::BufferUses::COPY_SRC,
-                            },
-                        }
-                    })
+            if first_upload != encoder.temp_resources.len() || !hoisted_buffer_barriers.is_empty() {
+                let staging_barriers =
+                    encoder.temp_resources[first_upload..]
+                        .iter()
+                        .map(|resource| {
+                            let TempResource::StagingBuffer(buffer) = resource else {
+                                unreachable!("upload batch contains a non-staging resource");
+                            };
+                            hal::BufferBarrier {
+                                buffer: buffer.raw(),
+                                usage: hal::StateTransition {
+                                    from: wgt::BufferUses::MAP_WRITE,
+                                    to: wgt::BufferUses::COPY_SRC,
+                                },
+                            }
+                        });
+                let destination_barriers =
+                    hoisted_buffer_barriers
+                        .iter()
+                        .map(|barrier| hal::BufferBarrier {
+                            // SAFETY: see `HoistedBufferBarrier`; the batch
+                            // that keeps the buffer alive is `encoder`.
+                            buffer: unsafe { barrier.buffer.as_ref() },
+                            usage: barrier.usage.clone(),
+                        });
+                let barriers = staging_barriers
+                    .chain(destination_barriers)
                     .collect::<Vec<_>>();
                 encoder
                     .inner
@@ -468,6 +514,7 @@ impl PendingWrites {
             Ok(Some(encoder))
         } else {
             debug_assert!(self.hoisted_staging_buffers.is_empty());
+            debug_assert!(hoisted_buffer_barriers.is_empty());
             self.dst_buffers.clear();
             self.dst_textures.clear();
             self.copied_blas_s.clear();
@@ -627,7 +674,7 @@ impl Queue {
 
         self.device.check_is_valid()?;
 
-        let staging_buffer = StagingBuffer::new(&self.device, buffer_size)?;
+        let staging_buffer = StagingBuffer::new_for_user(&self.device, buffer_size)?;
         let ptr = unsafe { staging_buffer.ptr() };
 
         Ok((staging_buffer, ptr))
@@ -753,7 +800,7 @@ impl Queue {
             size: staging_buffer.size,
         };
         let mut barriers = SmallVec::<[_; 2]>::new();
-        if !pending_writes.batch_upload_barriers {
+        if pending_writes.upload_barriers == UploadBarriers::Inline {
             barriers.push(hal::BufferBarrier {
                 buffer: staging_buffer.raw(),
                 usage: hal::StateTransition {
@@ -762,8 +809,24 @@ impl Queue {
                 },
             });
         }
-        // Destination transitions, including write-after-write hazards, remain inline.
-        barriers.extend(transition.map(|pending| pending.into_hal(&buffer, snatch_guard)));
+        // Nothing earlier in this batch uses a buffer it has not written yet,
+        // so that buffer's barrier can move to the front of the batch. Later
+        // writes, with their write-after-write barriers, stay in order.
+        let hoist_destination = pending_writes.upload_barriers == UploadBarriers::Hoisted
+            && !pending_writes.contains_buffer(&buffer);
+        if let Some(pending) = transition {
+            let barrier = pending.into_hal(&buffer, snatch_guard);
+            if hoist_destination {
+                pending_writes
+                    .hoisted_buffer_barriers
+                    .push(HoistedBufferBarrier {
+                        buffer: NonNull::from(barrier.buffer),
+                        usage: barrier.usage,
+                    });
+            } else {
+                barriers.push(barrier);
+            }
+        }
         let encoder = pending_writes.activate();
         unsafe {
             if !barriers.is_empty() {
@@ -858,7 +921,7 @@ impl Queue {
         }
 
         let mut pending_writes = self.pending_writes.lock();
-        let batch_upload_barriers = pending_writes.batch_upload_barriers;
+        let inline_staging_barrier = pending_writes.upload_barriers == UploadBarriers::Inline;
         let encoder = pending_writes.activate();
 
         // If the copy does not fully cover the layers, we need to initialize to
@@ -1001,7 +1064,7 @@ impl Queue {
 
             unsafe {
                 encoder.transition_textures(&texture_barriers);
-                if !batch_upload_barriers {
+                if inline_staging_barrier {
                     encoder.transition_buffers(&[buffer_barrier]);
                 }
                 encoder.copy_buffer_to_texture(staging_buffer.raw(), dst_raw, &regions);

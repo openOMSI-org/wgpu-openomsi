@@ -1120,21 +1120,43 @@ pub struct StagingBuffer {
     raw: Option<Box<dyn hal::DynBuffer>>,
     device: Arc<Device>,
     pub(crate) size: wgt::BufferSize,
+    /// The size of `raw`, at least `size`.
+    capacity: u64,
     is_coherent: bool,
     ptr: NonNull<u8>,
 }
 
 impl StagingBuffer {
+    /// The bytes of a buffer taken from the staging pool are those of an
+    /// earlier upload: the caller must overwrite every byte it copies.
     pub(crate) fn new(device: &Arc<Device>, size: wgt::BufferSize) -> Result<Self, DeviceError> {
+        Self::create(device, size, false)
+    }
+
+    /// A staging buffer whose bytes are zero if it comes from the staging pool,
+    /// for a mapping the user writes and may not overwrite completely.
+    pub(crate) fn new_for_user(
+        device: &Arc<Device>,
+        size: wgt::BufferSize,
+    ) -> Result<Self, DeviceError> {
+        Self::create(device, size, true)
+    }
+
+    fn create(
+        device: &Arc<Device>,
+        size: wgt::BufferSize,
+        zero_reused: bool,
+    ) -> Result<Self, DeviceError> {
         profiling::scope!("StagingBuffer::new");
+        let capacity = device.staging_capacity(size);
         let stage_desc = hal::BufferDescriptor {
             label: hal_label(Some("(wgpu internal) Staging"), device.instance_flags),
-            size: size.get(),
+            size: capacity,
             usage: wgt::BufferUses::MAP_WRITE | wgt::BufferUses::COPY_SRC,
             memory_flags: hal::MemoryFlags::TRANSIENT,
         };
 
-        let cached = device.take_staging_buffer(size);
+        let cached = device.take_staging_buffer(capacity);
         let reused = cached.is_some();
         let raw = if let Some(raw) = cached {
             raw
@@ -1157,12 +1179,12 @@ impl StagingBuffer {
             raw: Some(raw),
             device: device.clone(),
             size,
+            capacity,
             is_coherent: mapping.is_coherent,
             ptr: mapping.ptr,
         };
 
-        // A reused allocation must not expose bytes from an earlier upload.
-        if reused {
+        if reused && zero_reused {
             staging_buffer.write_zeros();
         }
         Ok(staging_buffer)
@@ -1235,6 +1257,7 @@ impl StagingBuffer {
             raw: Some(raw),
             device: self.device.clone(),
             size: self.size,
+            capacity: self.capacity,
         }
     }
 }
@@ -1258,6 +1281,7 @@ pub struct FlushedStagingBuffer {
     raw: Option<Box<dyn hal::DynBuffer>>,
     device: Arc<Device>,
     pub(crate) size: wgt::BufferSize,
+    capacity: u64,
 }
 
 impl FlushedStagingBuffer {
@@ -1265,10 +1289,13 @@ impl FlushedStagingBuffer {
         self.raw.as_deref().unwrap()
     }
 
-    /// Recycle only from the completed-submission path, never on failed submits.
-    pub(crate) fn recycle_after_completion(mut self) {
-        let raw = self.raw.take().unwrap();
-        self.device.recycle_staging_buffer(self.size, raw);
+    pub(crate) fn device(&self) -> &Arc<Device> {
+        &self.device
+    }
+
+    /// Only for the staging pool, once the buffer's uploads have completed.
+    pub(crate) fn into_capacity_and_raw(mut self) -> (u64, Box<dyn hal::DynBuffer>) {
+        (self.capacity, self.raw.take().unwrap())
     }
 }
 
