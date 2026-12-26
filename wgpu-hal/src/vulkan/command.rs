@@ -4,7 +4,9 @@ use ash::vk;
 use core::{mem, ops::Range};
 use hashbrown::hash_map::Entry;
 
-const ALLOCATION_GRANULARITY: u32 = 16;
+/// One at a time: drivers give each its own memory (RADV 80 KiB at once, more as it grows, never
+/// less), and an encoder seldom needs more than two.
+const ALLOCATION_GRANULARITY: u32 = 1;
 const DST_IMAGE_LAYOUT: vk::ImageLayout = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
 
 impl super::Texture {
