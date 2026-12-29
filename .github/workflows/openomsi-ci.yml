@@ -41,7 +41,7 @@ jobs:
             features: std,parking_lot,wgsl,vulkan,gles,noop
             hal_features: vulkan,gles
           - name: macOS ARM64 (Metal compile)
-            os: macos-14
+            os: macos-latest
             features: std,parking_lot,wgsl,metal,noop
             hal_features: metal
     runs-on: ${{ matrix.os }}
