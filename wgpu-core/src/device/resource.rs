@@ -3610,6 +3610,7 @@ impl Device {
             used_buffer_ranges,
             used_texture_ranges,
             unsettled_texture_ranges,
+            resource_destroyed: AtomicBool::new(false),
             dynamic_binding_info,
             late_buffer_binding_infos,
         };
