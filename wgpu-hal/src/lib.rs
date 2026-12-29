@@ -421,7 +421,7 @@ impl From<gpu_allocator::AllocationError> for DeviceError {
 // the dx12 backend, we should instead add getters to gpu_allocator::AllocationSizes
 // and remove this type.
 // https://github.com/Traverse-Research/gpu-allocator/issues/295
-#[cfg_attr(not(any(dx12, vulkan)), expect(dead_code))]
+#[cfg_attr(not(any(dx12, vulkan)), allow(dead_code))]
 #[derive(Clone, Copy)]
 pub(crate) struct AllocationSizes {
     pub(crate) min_device_memblock_size: u64,
