@@ -65,6 +65,24 @@ fn wait_for_it() {
     if OWN.get() {
         return;
     }
+    static N: AtomicUsize = AtomicUsize::new(0);
+    static NS: AtomicUsize = AtomicUsize::new(0);
+    struct Count(std::time::Instant);
+    impl Drop for Count {
+        fn drop(&mut self) {
+            NS.fetch_add(self.0.elapsed().as_nanos() as usize, Ordering::Relaxed);
+        }
+    }
+    let _count = Count(std::time::Instant::now());
+    let n = N.fetch_add(1, Ordering::Relaxed);
+    if n % 997 == 996 {
+        std::eprintln!(
+            "BEHIND waits {n} mean {} ns, thread {:?}\n{}",
+            NS.load(Ordering::Relaxed) / n,
+            std::thread::current().name(),
+            std::backtrace::Backtrace::force_capture()
+        );
+    }
     for _ in 0..2000 {
         if PENDING.load(Ordering::Acquire) == 0 {
             return;
