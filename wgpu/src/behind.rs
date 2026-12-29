@@ -6,11 +6,13 @@
 
 use core::cell::Cell;
 use core::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex};
+use core::time::Duration;
+use std::sync::{Condvar, Mutex, OnceLock};
 
 static PENDING: AtomicUsize = AtomicUsize::new(0);
 static LOCK: Mutex<()> = Mutex::new(());
 static DONE: Condvar = Condvar::new();
+static MEANWHILE: OnceLock<fn()> = OnceLock::new();
 
 std::thread_local! {
     static OWN: Cell<bool> = const { Cell::new(false) };
@@ -52,6 +54,12 @@ impl Drop for Behind {
     }
 }
 
+/// What a thread that waits does now and then: on Windows a present may send its window
+/// messages, and never end if that window's thread does not answer them. Set once.
+pub fn meanwhile(f: fn()) {
+    let _ = MEANWHILE.set(f);
+}
+
 /// Waits for the work handed over.
 #[inline]
 pub fn wait() {
@@ -73,14 +81,26 @@ fn wait_for_it() {
     }
     let mut lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     while PENDING.load(Ordering::Acquire) != 0 {
-        lock = DONE.wait(lock).unwrap_or_else(|e| e.into_inner());
+        let Some(meanwhile) = MEANWHILE.get() else {
+            lock = DONE.wait(lock).unwrap_or_else(|e| e.into_inner());
+            continue;
+        };
+        lock = DONE
+            .wait_timeout(lock, Duration::from_millis(2))
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+        if PENDING.load(Ordering::Acquire) != 0 {
+            drop(lock);
+            meanwhile();
+            lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{sync::Arc, thread, time::Duration, vec, vec::Vec};
+    use std::{sync::Arc, thread, vec, vec::Vec};
 
     // One test: the count is the process's own.
     #[test]
@@ -109,6 +129,22 @@ mod tests {
         wait();
         assert!(worker.join().is_err());
         assert!(!OWN.get());
+
+        // work that needs the waiting thread to answer it first
+        static ANSWERED: AtomicUsize = AtomicUsize::new(0);
+        meanwhile(|| {
+            ANSWERED.fetch_add(1, Ordering::Relaxed);
+        });
+        let work = Behind::new();
+        let worker = thread::spawn(move || {
+            work.run(|| {
+                while ANSWERED.load(Ordering::Relaxed) == 0 {
+                    thread::yield_now();
+                }
+            })
+        });
+        wait();
+        worker.join().unwrap();
 
         // work dropped without being done frees the queue too
         drop(Behind::new());
