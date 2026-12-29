@@ -43,6 +43,23 @@ pub(crate) struct TextureInitTrackerAction {
     pub(crate) kind: MemoryInitKind,
 }
 
+impl TextureInitTrackerAction {
+    /// The range is initialized and stays so: only an attachment can be discarded again.
+    pub(crate) fn is_settled(&self) -> bool {
+        !self
+            .texture
+            .desc
+            .usage
+            .contains(wgt::TextureUsages::RENDER_ATTACHMENT)
+            && self
+                .texture
+                .initialization_status
+                .read()
+                .check_action(self)
+                .is_none()
+    }
+}
+
 pub(crate) type TextureLayerInitTracker = InitTracker<u32>;
 
 #[derive(Debug)]

@@ -462,10 +462,22 @@ impl RenderBundleEncoder {
             flat_dynamic_offsets,
             device,
             commands,
-            buffer_memory_init_actions,
-            texture_memory_init_actions,
+            mut buffer_memory_init_actions,
+            mut texture_memory_init_actions,
             ..
         } = state;
+
+        // Executing the bundle walks both lists, every frame.
+        buffer_memory_init_actions.retain(|action| !action.is_settled());
+        texture_memory_init_actions.retain(|action| !action.is_settled());
+        let mut seen = crate::FastHashSet::default();
+        texture_memory_init_actions.retain(|action| {
+            seen.insert((
+                Arc::as_ptr(&action.texture),
+                action.range.mip_range.clone(),
+                action.range.layer_range.clone(),
+            ))
+        });
 
         let tracker_indices = device.tracker_indices.bundles.clone();
         let discard_hal_labels = device
@@ -1442,7 +1454,7 @@ impl State {
                 self.buffer_memory_init_actions
                     .extend_from_slice(&bind_group.used_buffer_ranges);
                 self.texture_memory_init_actions
-                    .extend_from_slice(&bind_group.used_texture_ranges);
+                    .extend_from_slice(&bind_group.unsettled_texture_ranges);
 
                 self.flat_dynamic_offsets.extend_from_slice(dynamic_offsets);
 

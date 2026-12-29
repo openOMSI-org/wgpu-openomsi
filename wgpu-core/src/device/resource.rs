@@ -3594,6 +3594,12 @@ impl Device {
             })
             .collect();
 
+        let unsettled_texture_ranges = used_texture_ranges
+            .iter()
+            .filter(|action| !action.is_settled())
+            .cloned()
+            .collect();
+
         let bind_group = BindGroup {
             raw: Snatchable::new(raw),
             device: self.clone(),
@@ -3603,6 +3609,7 @@ impl Device {
             used,
             used_buffer_ranges,
             used_texture_ranges,
+            unsettled_texture_ranges,
             dynamic_binding_info,
             late_buffer_binding_infos,
         };

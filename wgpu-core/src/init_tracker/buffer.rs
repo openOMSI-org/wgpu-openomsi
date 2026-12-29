@@ -10,6 +10,17 @@ pub(crate) struct BufferInitTrackerAction {
     pub kind: MemoryInitKind,
 }
 
+impl BufferInitTrackerAction {
+    /// The range is initialized; a buffer never goes back from that.
+    pub(crate) fn is_settled(&self) -> bool {
+        self.buffer
+            .initialization_status
+            .read()
+            .check_action(self)
+            .is_none()
+    }
+}
+
 pub(crate) type BufferInitTracker = InitTracker<wgt::BufferAddress>;
 
 impl BufferInitTracker {
