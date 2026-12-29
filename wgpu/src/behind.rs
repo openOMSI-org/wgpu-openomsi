@@ -4,8 +4,8 @@
 //! prepares the next one. Whatever would then slip into the queue in between (a buffer
 //! written, a map, a surface texture acquired) waits here for that work to be done.
 
+use core::cell::Cell;
 use core::sync::atomic::{AtomicUsize, Ordering};
-use std::cell::Cell;
 use std::sync::{Condvar, Mutex};
 
 static PENDING: AtomicUsize = AtomicUsize::new(0);
@@ -23,7 +23,7 @@ pub struct Behind(());
 
 impl Behind {
     /// From here on the queue is held for this work.
-    #[allow(clippy::new_without_default)]
+    #[expect(clippy::new_without_default)]
     pub fn new() -> Self {
         PENDING.fetch_add(1, Ordering::Release);
         Self(())
