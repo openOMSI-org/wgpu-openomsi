@@ -76,3 +76,42 @@ fn wait_for_it() {
         lock = DONE.wait(lock).unwrap_or_else(|e| e.into_inner());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{sync::Arc, thread, time::Duration, vec, vec::Vec};
+
+    // One test: the count is the process's own.
+    #[test]
+    fn the_queue_waits_for_the_work_in_order_and_after_a_panic() {
+        wait();
+        let done = Arc::new(Mutex::new(Vec::new()));
+        let (first, second) = (Behind::new(), Behind::new());
+        let log = done.clone();
+        let worker = thread::spawn(move || {
+            for (n, work) in [(1, first), (2, second)] {
+                work.run(|| {
+                    // its own calls into the queue do not wait for itself
+                    wait();
+                    thread::sleep(Duration::from_millis(20));
+                    log.lock().unwrap().push(n);
+                });
+            }
+        });
+        wait();
+        done.lock().unwrap().push(3);
+        worker.join().unwrap();
+        assert_eq!(*done.lock().unwrap(), vec![1, 2, 3]);
+
+        let work = Behind::new();
+        let worker = thread::spawn(move || work.run(|| panic!("the work fails")));
+        wait();
+        assert!(worker.join().is_err());
+        assert!(!OWN.get());
+
+        // work dropped without being done frees the queue too
+        drop(Behind::new());
+        wait();
+    }
+}
