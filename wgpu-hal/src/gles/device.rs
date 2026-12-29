@@ -528,6 +528,12 @@ impl super::Device {
         #[cfg(native)]
         if linked_ok && !from_cache {
             if let (Some(cache), Some(key)) = (cache, key) {
+                // (glow drops the binary while an older GL error is unread; ANGLE leaves some)
+                for _ in 0..16 {
+                    if unsafe { gl.get_error() } == glow::NO_ERROR {
+                        break;
+                    }
+                }
                 if let Some(binary) = unsafe { gl.get_program_binary(program) } {
                     if !binary.buffer.is_empty() {
                         cache
