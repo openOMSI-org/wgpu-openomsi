@@ -86,6 +86,7 @@ impl QueueWriteBufferView {
 
 impl Drop for QueueWriteBufferView {
     fn drop(&mut self) {
+        crate::behind::wait();
         self.queue
             .inner
             .write_staging_buffer(&self.buffer.inner, self.offset, &self.inner);
@@ -166,6 +167,7 @@ impl Queue {
     ///   be able to use [`StagingBelt`](crate::util::StagingBelt),
     ///   or buffers you explicitly create, map, and unmap yourself.
     pub fn write_buffer(&self, buffer: &Buffer, offset: BufferAddress, data: &[u8]) {
+        crate::behind::wait();
         self.inner.write_buffer(&buffer.inner, offset, data);
     }
 
@@ -249,6 +251,7 @@ impl Queue {
         data_layout: TexelCopyBufferLayout,
         size: Extent3d,
     ) {
+        crate::behind::wait();
         self.inner.write_texture(texture, data, data_layout, size);
     }
 
@@ -269,6 +272,7 @@ impl Queue {
         &self,
         command_buffers: I,
     ) -> SubmissionIndex {
+        crate::behind::wait();
         // As submit drains the iterator (even on error), collect deferred actions
         // from each CommandBuffer along the way.
         let mut actions = DeferredCommandBufferActions::default();
@@ -312,6 +316,7 @@ impl Queue {
     /// [i::p_a]: Instance::poll_all
     /// [d::p]: Device::poll
     pub fn on_submitted_work_done(&self, callback: impl FnOnce() + Send + 'static) {
+        crate::behind::wait();
         self.inner.on_submitted_work_done(Box::new(callback));
     }
 
@@ -350,6 +355,7 @@ impl Queue {
     pub unsafe fn as_hal<A: hal::Api>(
         &self,
     ) -> Option<impl Deref<Target = A::Queue> + WasmNotSendSync> {
+        crate::behind::wait();
         let queue = self.inner.as_core_opt()?;
         unsafe { queue.context.queue_as_hal::<A>(queue) }
     }

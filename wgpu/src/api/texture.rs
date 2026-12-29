@@ -101,6 +101,7 @@ impl Texture {
 
     /// Destroy the associated native resources as soon as possible.
     pub fn destroy(&self) {
+        crate::behind::wait();
         self.inner.destroy();
     }
 

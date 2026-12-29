@@ -112,6 +112,12 @@ pub extern crate wgpu_types as wgt;
 
 mod api;
 mod backend;
+#[cfg(std)]
+pub mod behind;
+#[cfg(not(std))]
+mod behind {
+    pub(crate) fn wait() {}
+}
 mod cmp;
 mod dispatch;
 mod macros;
