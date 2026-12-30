@@ -5,7 +5,12 @@ use alloc::{
     sync::{Arc, Weak},
     vec::Vec,
 };
-use core::{fmt, mem::ManuallyDrop, ops::Range};
+use core::{
+    fmt,
+    mem::ManuallyDrop,
+    ops::Range,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use arrayvec::ArrayVec;
 use thiserror::Error;
@@ -30,6 +35,7 @@ use crate::{
     resource_log,
     snatch::{SnatchGuard, Snatchable},
     track::{BindGroupStates, ResourceUsageCompatibilityError},
+    weak_vec::WeakVec,
     Label,
 };
 
@@ -1283,6 +1289,11 @@ pub struct BindGroup {
     pub(crate) used: BindGroupStates,
     pub(crate) used_buffer_ranges: Vec<BufferInitTrackerAction>,
     pub(crate) used_texture_ranges: Vec<TextureInitTrackerAction>,
+    /// The part of `used_texture_ranges` that was not settled when the group was made.
+    pub(crate) unsettled_texture_ranges: Vec<TextureInitTrackerAction>,
+    /// One of the buffers or textures above was destroyed. Written with the snatch lock held
+    /// for writing, so that `try_raw` need not look at each of them.
+    pub(crate) resource_destroyed: AtomicBool,
     pub(crate) dynamic_binding_info: Vec<BindGroupDynamicBindingData>,
     /// Actual binding sizes for buffers that don't have `min_binding_size`
     /// specified in BGL. Listed in the order of iteration of `BGL.entries`.
@@ -1301,17 +1312,28 @@ impl Drop for BindGroup {
 }
 
 impl BindGroup {
+    /// The groups are given back to be dropped once the caller has released its locks.
+    pub(crate) fn mark_resource_destroyed(bind_groups: &WeakVec<Self>) -> Vec<Arc<Self>> {
+        let marked: Vec<_> = bind_groups.iter().filter_map(Weak::upgrade).collect();
+        for bind_group in &marked {
+            bind_group.resource_destroyed.store(true, Ordering::Relaxed);
+        }
+        marked
+    }
+
     pub(crate) fn try_raw<'a>(
         &'a self,
         guard: &'a SnatchGuard,
     ) -> Result<&'a dyn hal::DynBindGroup, DestroyedResourceError> {
         // Clippy insist on writing it this way. The idea is to return None
         // if any of the raw buffer is not valid anymore.
-        for buffer in &self.used_buffer_ranges {
-            buffer.buffer.try_raw(guard)?;
-        }
-        for texture in &self.used_texture_ranges {
-            texture.texture.try_raw(guard)?;
+        if self.resource_destroyed.load(Ordering::Relaxed) {
+            for buffer in &self.used_buffer_ranges {
+                buffer.buffer.try_raw(guard)?;
+            }
+            for texture in &self.used_texture_ranges {
+                texture.texture.try_raw(guard)?;
+            }
         }
 
         self.raw

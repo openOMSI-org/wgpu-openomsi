@@ -965,6 +965,7 @@ impl Buffer {
                 .indirect_validation_bind_groups
                 .snatch(&mut snatch_guard);
 
+            let _marked = BindGroup::mark_resource_destroyed(&self.bind_groups.lock());
             drop(snatch_guard);
 
             let bind_groups = {
@@ -1513,7 +1514,8 @@ impl Texture {
         let device = &self.device;
 
         let temp = {
-            let raw = match self.inner.snatch(&mut device.snatchable_lock.write()) {
+            let mut snatch_guard = device.snatchable_lock.write();
+            let raw = match self.inner.snatch(&mut snatch_guard) {
                 Some(TextureInner::Native { raw }) => raw,
                 Some(TextureInner::Surface { .. }) => {
                     return;
@@ -1523,6 +1525,8 @@ impl Texture {
                     return;
                 }
             };
+            let _marked = BindGroup::mark_resource_destroyed(&self.bind_groups.lock());
+            drop(snatch_guard);
 
             let views = {
                 let mut guard = self.views.lock();

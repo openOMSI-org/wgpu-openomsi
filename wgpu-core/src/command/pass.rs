@@ -156,7 +156,7 @@ pub(super) fn flush_bindings_helper(state: &mut PassState) -> Result<(), Destroy
                     .check_action(action)
             }),
         );
-        for action in bind_group.used_texture_ranges.iter() {
+        for action in bind_group.unsettled_texture_ranges.iter() {
             state.pending_discard_init_fixups.extend(
                 state
                     .base

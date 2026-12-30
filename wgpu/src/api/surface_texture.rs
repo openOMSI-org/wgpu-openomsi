@@ -29,6 +29,7 @@ impl SurfaceTexture {
     /// state. If it is desired to do things such as request a frame callback, scale the surface using the viewporter
     /// or synchronize other double buffered state, then these operations should be done before the call to `present`.
     pub fn present(mut self) {
+        crate::behind::wait();
         self.presented = true;
         self.detail.present();
     }

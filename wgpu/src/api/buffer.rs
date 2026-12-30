@@ -330,6 +330,7 @@ impl Buffer {
 
     /// Destroy the associated native resources as soon as possible.
     pub fn destroy(&self) {
+        crate::behind::wait();
         self.inner.destroy();
     }
 
@@ -568,6 +569,7 @@ impl<'a> BufferSlice<'a> {
         mode: MapMode,
         callback: impl FnOnce(Result<(), BufferAsyncError>) + WasmNotSend + 'static,
     ) {
+        crate::behind::wait();
         let mut mc = self.buffer.map_context.lock();
         assert_eq!(mc.mapped_range, 0..0, "Buffer is already mapped");
         let end = self.offset + self.size.get();

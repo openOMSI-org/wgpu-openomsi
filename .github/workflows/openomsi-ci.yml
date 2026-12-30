@@ -63,6 +63,9 @@ jobs:
           sudo apt-get install -y mesa-vulkan-drivers libgl1-mesa-dri libegl1 libgl1 xvfb xauth
       - name: Check game-facing features
         run: cargo clippy --locked -p wgpu --no-default-features --features "${{ matrix.features }}" -- -D warnings
+      - name: Work handed over to another thread
+        if: runner.os == 'Linux'
+        run: cargo test --locked -p wgpu --lib behind
       - name: Lint native HAL backend code
         run: cargo clippy --locked -p wgpu-hal --no-default-features --features "${{ matrix.hal_features }}" -- -D warnings
       - name: Windows DX12 FXC / WARP render and readback

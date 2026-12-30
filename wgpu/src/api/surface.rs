@@ -93,6 +93,7 @@ impl Surface<'_> {
     /// - Texture format requested is unsupported on the surface.
     /// - `config.width` or `config.height` is zero.
     pub fn configure(&self, device: &Device, config: &SurfaceConfiguration) {
+        crate::behind::wait();
         self.inner.configure(&device.inner, config);
 
         let mut conf = self.config.lock();
@@ -118,6 +119,7 @@ impl Surface<'_> {
     /// See the documentation of [`CurrentSurfaceTexture`] for how each possible result
     /// should be handled.
     pub fn get_current_texture(&self) -> CurrentSurfaceTexture {
+        crate::behind::wait();
         let (texture, status, detail) = self.inner.get_current_texture();
 
         let suboptimal = match status {
@@ -205,6 +207,7 @@ impl Surface<'_> {
     pub unsafe fn as_hal<A: hal::Api>(
         &self,
     ) -> Option<impl Deref<Target = A::Surface> + WasmNotSendSync> {
+        crate::behind::wait();
         let core_surface = self.inner.as_core_opt()?;
 
         unsafe { core_surface.context.surface_as_hal::<A>(core_surface) }

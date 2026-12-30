@@ -109,6 +109,8 @@ define_lock_ranks! {
         SHARED_TRACKER_INDEX_ALLOCATOR_INNER,
         DEVICE_TRACE,
         BUFFER_MAP_STATE,
+        BUFFER_BIND_GROUPS,
+        TEXTURE_BIND_GROUPS,
         // Uncomment this to see an interesting cycle.
         // COMMAND_BUFFER_DATA,
     }
