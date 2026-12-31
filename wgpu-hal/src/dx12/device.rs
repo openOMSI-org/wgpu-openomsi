@@ -397,13 +397,21 @@ impl super::Device {
             }
         };
 
-        {
+        let key_hash = {
+            use core::hash::BuildHasher as _;
+            core::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default().hash_one(&key)
+        };
+        let compiling = {
             let mut shader_cache = self.shader_cache.lock();
-            let nr_of_shaders_compiled = shader_cache.nr_of_shaders_compiled;
-            if let Some(value) = shader_cache.entries.get_mut(&key) {
-                value.last_used = nr_of_shaders_compiled;
-                return Ok(value.shader.clone());
+            if let Some(shader) = shader_cache.get(&key) {
+                return Ok(shader);
             }
+            shader_cache.compiling.entry(key_hash).or_default().clone()
+        };
+        let _first = compiling.lock();
+        // Another thread may have compiled it while this one waited.
+        if let Some(shader) = self.shader_cache.lock().get(&key) {
+            return Ok(shader);
         }
 
         let source_name = stage.module.raw_name.as_deref();
@@ -471,6 +479,7 @@ impl super::Device {
                 shader: compiled_shader.clone(),
             };
             shader_cache.entries.insert(key, value);
+            shader_cache.compiling.remove(&key_hash);
 
             // Retain all entries that have been used since we compiled the last 100 shaders.
             if shader_cache.entries.len() > 200 {

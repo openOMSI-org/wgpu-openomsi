@@ -1208,6 +1208,16 @@ impl crate::DynShaderModule for ShaderModule {}
 pub struct ShaderCache {
     nr_of_shaders_compiled: u32,
     entries: HashMap<ShaderCacheKey, ShaderCacheValue>,
+    /// By the hash of their key: the shaders being compiled, for other threads to wait on.
+    compiling: HashMap<u64, Arc<Mutex<()>>>,
+}
+
+impl ShaderCache {
+    fn get(&mut self, key: &ShaderCacheKey) -> Option<CompiledShader> {
+        let value = self.entries.get_mut(key)?;
+        value.last_used = self.nr_of_shaders_compiled;
+        Some(value.shader.clone())
+    }
 }
 
 #[derive(PartialEq, Eq, Hash)]
