@@ -756,6 +756,7 @@ pub struct Device {
     rtv_pool: Arc<Mutex<descriptor::CpuPool>>,
     dsv_pool: Mutex<descriptor::CpuPool>,
     srv_uav_pool: Mutex<descriptor::CpuPool>,
+    sampler_index_buffers: Mutex<HashMap<Vec<sampler::SamplerIndex>, Arc<SamplerIndexBuffer>>>,
     // library
     library: Arc<D3D12Lib>,
     dcomp_lib: Arc<DCompLib>,
@@ -1117,6 +1118,7 @@ enum DynamicBuffer {
 
 #[derive(Debug)]
 struct SamplerIndexBuffer {
+    indexes: Vec<sampler::SamplerIndex>,
     buffer: Direct3D12::ID3D12Resource,
     allocation: suballocation::Allocation,
 }
@@ -1124,7 +1126,7 @@ struct SamplerIndexBuffer {
 #[derive(Debug)]
 pub struct BindGroup {
     handle_views: Option<descriptor::DualHandle>,
-    sampler_index_buffer: Option<SamplerIndexBuffer>,
+    sampler_index_buffer: Option<Arc<SamplerIndexBuffer>>,
     dynamic_buffers: Vec<DynamicBuffer>,
 }
 
@@ -1206,6 +1208,16 @@ impl crate::DynShaderModule for ShaderModule {}
 pub struct ShaderCache {
     nr_of_shaders_compiled: u32,
     entries: HashMap<ShaderCacheKey, ShaderCacheValue>,
+    /// By the hash of their key: the shaders being compiled, for other threads to wait on.
+    compiling: HashMap<u64, Arc<Mutex<()>>>,
+}
+
+impl ShaderCache {
+    fn get(&mut self, key: &ShaderCacheKey) -> Option<CompiledShader> {
+        let value = self.entries.get_mut(key)?;
+        value.last_used = self.nr_of_shaders_compiled;
+        Some(value.shader.clone())
+    }
 }
 
 #[derive(PartialEq, Eq, Hash)]

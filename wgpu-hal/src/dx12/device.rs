@@ -1,6 +1,5 @@
 use alloc::borrow::ToOwned;
 use alloc::{
-    borrow::Cow,
     string::{String, ToString as _},
     sync::Arc,
     vec::Vec,
@@ -10,6 +9,7 @@ use core::{ffi, num::NonZeroU32, ptr, time::Duration};
 use std::time::Instant;
 
 use bytemuck::TransparentWrapper;
+use hashbrown::HashMap;
 use parking_lot::Mutex;
 use windows::{
     core::Interface as _,
@@ -218,6 +218,7 @@ impl super::Device {
                 raw.clone(),
                 Direct3D12::D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
             )),
+            sampler_index_buffers: Mutex::new(HashMap::new()),
             options: backend_options,
             library: Arc::clone(library),
             dcomp_lib: Arc::clone(dcomp_lib),
@@ -396,13 +397,21 @@ impl super::Device {
             }
         };
 
-        {
+        let key_hash = {
+            use core::hash::BuildHasher as _;
+            core::hash::BuildHasherDefault::<std::hash::DefaultHasher>::default().hash_one(&key)
+        };
+        let compiling = {
             let mut shader_cache = self.shader_cache.lock();
-            let nr_of_shaders_compiled = shader_cache.nr_of_shaders_compiled;
-            if let Some(value) = shader_cache.entries.get_mut(&key) {
-                value.last_used = nr_of_shaders_compiled;
-                return Ok(value.shader.clone());
+            if let Some(shader) = shader_cache.get(&key) {
+                return Ok(shader);
             }
+            shader_cache.compiling.entry(key_hash).or_default().clone()
+        };
+        let _first = compiling.lock();
+        // Another thread may have compiled it while this one waited.
+        if let Some(shader) = self.shader_cache.lock().get(&key) {
+            return Ok(shader);
         }
 
         let source_name = stage.module.raw_name.as_deref();
@@ -470,6 +479,7 @@ impl super::Device {
                 shader: compiled_shader.clone(),
             };
             shader_cache.entries.insert(key, value);
+            shader_cache.compiling.remove(&key_hash);
 
             // Retain all entries that have been used since we compiled the last 100 shaders.
             if shader_cache.entries.len() > 200 {
@@ -523,6 +533,66 @@ impl super::Device {
                 suballocation::AllocationType::Buffer,
                 size,
             ),
+        }
+    }
+
+    /// The buffer holding these sampler indexes, shared by every bind group with the same list.
+    ///
+    /// D3D12 places each buffer on its own 64 KiB, for a few bytes of indexes.
+    fn share_sampler_index_buffer(
+        &self,
+        indexes: Vec<super::sampler::SamplerIndex>,
+    ) -> Result<Arc<super::SamplerIndexBuffer>, crate::DeviceError> {
+        let mut buffers = self.sampler_index_buffers.lock();
+        if let Some(shared) = buffers.get(&indexes) {
+            return Ok(shared.clone());
+        }
+
+        let buffer_size = (indexes.len() * size_of::<u32>()) as u64;
+
+        let buffer_desc = crate::BufferDescriptor {
+            label: Some("Internal Sampler Index Buffer"),
+            size: buffer_size,
+            usage: wgt::BufferUses::STORAGE_READ_ONLY | wgt::BufferUses::MAP_WRITE,
+            // D3D12 backend doesn't care about the memory flags
+            memory_flags: crate::MemoryFlags::empty(),
+        };
+
+        let (buffer, allocation) =
+            suballocation::DeviceAllocationContext::from(self).create_buffer(&buffer_desc)?;
+
+        let mut mapping = ptr::null_mut::<ffi::c_void>();
+        unsafe { buffer.Map(0, None, Some(&mut mapping)) }.into_device_result("Map")?;
+
+        assert!(!mapping.is_null());
+        assert_eq!(mapping as usize % 4, 0);
+
+        unsafe { ptr::copy_nonoverlapping(indexes.as_ptr(), mapping.cast(), indexes.len()) };
+
+        // The unmapping is not needed, as all memory is coherent in d3d12, but lets be nice to our address space.
+        unsafe { buffer.Unmap(0, None) };
+
+        let shared = Arc::new(super::SamplerIndexBuffer {
+            indexes: indexes.clone(),
+            buffer,
+            allocation,
+        });
+        buffers.insert(indexes, shared.clone());
+        Ok(shared)
+    }
+
+    fn release_sampler_index_buffer(&self, released: Arc<super::SamplerIndexBuffer>) {
+        let mut buffers = self.sampler_index_buffers.lock();
+        // The map and `released` are the last two owners.
+        if Arc::strong_count(&released) > 2 {
+            // Before the lock goes: another release must not count this owner.
+            drop(released);
+            return;
+        }
+        buffers.remove(&released.indexes);
+        if let Some(last) = Arc::into_inner(released) {
+            suballocation::DeviceAllocationContext::from(self)
+                .free_resource(last.buffer, last.allocation);
         }
     }
 }
@@ -1774,41 +1844,8 @@ impl crate::Device for super::Device {
         }
 
         let sampler_index_buffer = if !sampler_indexes.is_empty() {
-            let buffer_size = (sampler_indexes.len() * size_of::<u32>()) as u64;
-
-            let label = if let Some(label) = desc.label {
-                Cow::Owned(format!("{label} (Internal Sampler Index Buffer)"))
-            } else {
-                Cow::Borrowed("Internal Sampler Index Buffer")
-            };
-
-            let buffer_desc = crate::BufferDescriptor {
-                label: Some(&label),
-                size: buffer_size,
-                usage: wgt::BufferUses::STORAGE_READ_ONLY | wgt::BufferUses::MAP_WRITE,
-                // D3D12 backend doesn't care about the memory flags
-                memory_flags: crate::MemoryFlags::empty(),
-            };
-
-            let (buffer, allocation) =
-                suballocation::DeviceAllocationContext::from(self).create_buffer(&buffer_desc)?;
-
-            let mut mapping = ptr::null_mut::<ffi::c_void>();
-            unsafe { buffer.Map(0, None, Some(&mut mapping)) }.into_device_result("Map")?;
-
-            assert!(!mapping.is_null());
-            assert_eq!(mapping as usize % 4, 0);
-
-            unsafe {
-                ptr::copy_nonoverlapping(
-                    sampler_indexes.as_ptr(),
-                    mapping.cast(),
-                    sampler_indexes.len(),
-                )
-            };
-
-            // The unmapping is not needed, as all memory is coherent in d3d12, but lets be nice to our address space.
-            unsafe { buffer.Unmap(0, None) };
+            let num_samplers = sampler_indexes.len() as u32;
+            let shared = self.share_sampler_index_buffer(sampler_indexes)?;
 
             let srv_desc = Direct3D12::D3D12_SHADER_RESOURCE_VIEW_DESC {
                 Format: Dxgi::Common::DXGI_FORMAT_UNKNOWN,
@@ -1816,7 +1853,7 @@ impl crate::Device for super::Device {
                 Anonymous: Direct3D12::D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
                     Buffer: Direct3D12::D3D12_BUFFER_SRV {
                         FirstElement: 0,
-                        NumElements: sampler_indexes.len() as u32,
+                        NumElements: num_samplers,
                         StructureByteStride: 4,
                         Flags: Direct3D12::D3D12_BUFFER_SRV_FLAG_NONE,
                     },
@@ -1830,12 +1867,12 @@ impl crate::Device for super::Device {
 
             unsafe {
                 self.raw
-                    .CreateShaderResourceView(&buffer, Some(&srv_desc), srv)
+                    .CreateShaderResourceView(&shared.buffer, Some(&srv_desc), srv)
             };
 
             cpu_views.as_mut().unwrap().stage.push(srv);
 
-            Some(super::SamplerIndexBuffer { buffer, allocation })
+            Some(shared)
         } else {
             None
         };
@@ -1870,8 +1907,7 @@ impl crate::Device for super::Device {
         }
 
         if let Some(sampler_buffer) = group.sampler_index_buffer {
-            suballocation::DeviceAllocationContext::from(self)
-                .free_resource(sampler_buffer.buffer, sampler_buffer.allocation);
+            self.release_sampler_index_buffer(sampler_buffer);
         }
 
         self.counters.bind_groups.sub(1);
