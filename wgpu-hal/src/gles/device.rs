@@ -387,7 +387,10 @@ impl super::Device {
     fn create_constant_hash(stage: &crate::ProgrammableStage<super::ShaderModule>) -> Vec<u8> {
         let mut buf: Vec<u8> = Vec::new();
 
-        for (key, value) in stage.constants.iter() {
+        // (in a map's order, the same constants made a second program)
+        let mut constants: Vec<_> = stage.constants.iter().collect();
+        constants.sort_unstable_by_key(|&(key, _)| key);
+        for (key, value) in constants {
             buf.extend_from_slice(key.as_bytes());
             buf.extend_from_slice(&value.to_ne_bytes());
         }
