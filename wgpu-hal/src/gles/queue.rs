@@ -15,7 +15,37 @@ const DEBUG_ID: u32 = 0;
 struct ReplayState {
     program: Option<glow::Program>,
     active_texture: Option<u32>,
+    textures: [Option<BoundTexture>; super::MAX_TEXTURE_SLOTS],
     samplers: [Option<Option<glow::Sampler>>; super::MAX_TEXTURE_SLOTS],
+}
+
+#[derive(Clone, PartialEq)]
+struct BoundTexture {
+    target: super::BindTarget,
+    texture: glow::Texture,
+    aspects: crate::FormatAspects,
+    mip_levels: core::ops::Range<u32>,
+}
+
+impl ReplayState {
+    /// Whether `bound` has to be sent to GL for `slot`.
+    fn bind_texture(&mut self, slot: u32, bound: BoundTexture) -> bool {
+        let slot = slot as usize;
+        if self.textures[slot].as_ref() == Some(&bound) {
+            return false;
+        }
+        // The mip range and the aspect belong to the texture, not to the slot.
+        for other in self.textures.iter_mut() {
+            if other
+                .as_ref()
+                .is_some_and(|o| o.texture == bound.texture && *o != bound)
+            {
+                *other = None;
+            }
+        }
+        self.textures[slot] = Some(bound);
+        true
+    }
 }
 
 fn extract_marker<'a>(data: &'a [u8], range: &core::ops::Range<u32>) -> &'a str {
@@ -495,6 +525,7 @@ impl super::Queue {
                     }
                 }
 
+                replay.textures = Default::default();
                 unsafe { gl.bind_texture(dst_target, Some(dst)) };
                 let format_desc = self.shared.describe_texture_format(dst_format);
                 if is_layered_target(dst_target) {
@@ -722,6 +753,7 @@ impl super::Queue {
                     };
                 }
 
+                replay.textures = Default::default();
                 unsafe { gl.bind_texture(dst_target, Some(dst)) };
                 if is_layered_target(dst_target) {
                     unsafe {
@@ -772,6 +804,7 @@ impl super::Queue {
                     .rows_per_image
                     .map_or(0, |rpi| block_height * rpi);
 
+                replay.textures = Default::default();
                 unsafe { gl.bind_texture(dst_target, Some(dst)) };
                 unsafe { gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, row_texels as i32) };
                 unsafe { gl.pixel_store_i32(glow::UNPACK_IMAGE_HEIGHT, column_texels as i32) };
@@ -1588,6 +1621,15 @@ impl super::Queue {
                 aspects,
                 ref mip_levels,
             } => {
+                let bound = BoundTexture {
+                    target,
+                    texture,
+                    aspects,
+                    mip_levels: mip_levels.clone(),
+                };
+                if !replay.bind_texture(slot, bound) {
+                    return;
+                }
                 if replay.active_texture != Some(slot) {
                     unsafe { gl.active_texture(glow::TEXTURE0 + slot) };
                     replay.active_texture = Some(slot);
@@ -1995,3 +2037,26 @@ impl crate::Queue for super::Queue {
 unsafe impl Sync for super::Queue {}
 #[cfg(send_sync)]
 unsafe impl Send for super::Queue {}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::{BoundTexture, ReplayState};
+
+    #[test]
+    fn a_texture_is_bound_again_only_when_something_changed() {
+        let bound = |id: u32, mip_levels| BoundTexture {
+            target: glow::TEXTURE_2D,
+            texture: glow::NativeTexture(core::num::NonZeroU32::new(id).unwrap()),
+            aspects: crate::FormatAspects::COLOR,
+            mip_levels,
+        };
+        let mut replay = ReplayState::default();
+        assert!(replay.bind_texture(0, bound(1, 0..4)));
+        assert!(!replay.bind_texture(0, bound(1, 0..4)));
+        assert!(replay.bind_texture(1, bound(2, 0..4)));
+        assert!(!replay.bind_texture(0, bound(1, 0..4)));
+        // (the other slot's mips are now wrong for the first)
+        assert!(replay.bind_texture(2, bound(1, 1..2)));
+        assert!(replay.bind_texture(0, bound(1, 0..4)));
+    }
+}
